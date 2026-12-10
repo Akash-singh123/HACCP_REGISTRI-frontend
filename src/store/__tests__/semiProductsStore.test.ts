@@ -70,7 +70,8 @@ beforeEach(async () => {
   save.mockImplementation(async () => ({ ok: true }));
   listBatches.mockResolvedValue({ items: [] });
   setActiveCompany(companyId);
-  // Isola i test: svuota la coda offline residua dell'azienda di test.
+  // Isola i test: svuota la cache locale dell'anagrafica e la coda offline.
+  localStorage.clear();
   for (const mutation of await getPendingMutations(companyId)) {
     await removePendingMutation(mutation.key);
   }
@@ -243,6 +244,34 @@ describe('semiProductsStore', () => {
     await useSemiProductsStore.getState().load();
 
     expect(useSemiProductsStore.getState().templates.map((t) => t.nome)).toContain('Pesto');
+  });
+
+  it('non riporta ai predefiniti quando il server risponde vuoto ma i prodotti sono noti', async () => {
+    // L'utente crea un prodotto: oltre al salvataggio viene memorizzata la
+    // cache locale dell'anagrafica.
+    await useSemiProductsStore.getState().addTemplate({
+      nome: 'Pesto',
+      ingredienti: [{ nome: 'Basilico' }, { nome: 'Pinoli' }],
+    });
+    expect(localStorage.getItem('alimex.semi.v1.' + companyId)).toBeTruthy();
+
+    // Rientro nell'app: lo store riparte dai predefiniti e il server risponde
+    // vuoto (errore transitorio / salvataggio non ancora arrivato). I prodotti
+    // dell'utente NON devono essere sostituiti dai tre predefiniti.
+    useSemiProductsStore.setState({
+      templates: [],
+      categories: [],
+      loaded: false,
+      batches: [],
+      batchesLoaded: false,
+    });
+    get.mockResolvedValueOnce({ templates: [], categories: [] });
+
+    await useSemiProductsStore.getState().load();
+
+    const nomi = useSemiProductsStore.getState().templates.map((t) => t.nome);
+    expect(nomi).toContain('Pesto');
+    expect(nomi).not.toContain('Salsa base');
   });
 
   it('rimuove dalla coda un lotto superato da una scrittura diretta riuscita', async () => {

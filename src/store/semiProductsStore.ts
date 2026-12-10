@@ -70,6 +70,58 @@ const DEFAULT_TEMPLATES: SemiProductTemplate[] = [
 
 const DEFAULT_CATEGORIES: string[] = ['Non assegnato', 'Antipasti', 'Salse', 'Impasti', 'Curry', 'Dolci'];
 
+/**
+ * Cache locale dell'anagrafica dei semilavorati (per azienda).
+ *
+ * L'anagrafica è la fonte di verità sul server (tabella `app_settings`), ma
+ * all'avvio lo store partirebbe dai prodotti predefiniti: se la lettura
+ * fallisce (rete assente, sessione/licenza non ancora pronta) o il server
+ * risponde vuoto per un errore transitorio, i prodotti creati dall'utente
+ * verrebbero sostituiti dai predefiniti e sembrerebbero "sparire" a ogni
+ * rientro. Questa cache evita proprio quel caso: l'ultima anagrafica nota
+ * viene mostrata finché il server non ne conferma una (o una più aggiornata).
+ */
+const CACHE_PREFIX = 'alimex.semi.v1.';
+
+interface SemiCache {
+  templates: SemiProductTemplate[];
+  categories: string[];
+}
+
+function readCache(companyId: string | null): SemiCache | null {
+  if (!companyId || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(CACHE_PREFIX + companyId);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { templates?: unknown; categories?: unknown };
+    // Un elenco vuoto in cache equivale a "nessuna anagrafica nota": meglio i
+    // predefiniti che uno stato vuoto.
+    if (!Array.isArray(parsed.templates) || parsed.templates.length === 0) return null;
+    return {
+      templates: parsed.templates as SemiProductTemplate[],
+      categories:
+        Array.isArray(parsed.categories) && parsed.categories.length > 0
+          ? (parsed.categories as string[])
+          : DEFAULT_CATEGORIES,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(
+  companyId: string | null,
+  templates: SemiProductTemplate[],
+  categories: string[]
+): void {
+  if (!companyId || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(CACHE_PREFIX + companyId, JSON.stringify({ templates, categories }));
+  } catch {
+    /* cache non critica: se non scrive, l'app continua a funzionare */
+  }
+}
+
 export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
   /**
    * Salvataggi in corso. Se una lettura (`load`) termina mentre un salvataggio
@@ -188,6 +240,10 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
     const previous = { templates: get().templates, categories: get().categories };
     const next = mutate(previous);
     set({ templates: next.templates, categories: next.categories });
+    // Memorizza subito l'anagrafica: anche se il salvataggio resta in coda
+    // offline (o fallisce), al rientro l'utente ritrova i suoi prodotti invece
+    // dei predefiniti.
+    writeCache(getActiveCompany(), next.templates, next.categories);
     localRevision += 1;
     pendingSaves += 1;
     try {
@@ -200,9 +256,11 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
     }
   };
 
+  const initial = readCache(getActiveCompany());
+
   return {
-    templates: DEFAULT_TEMPLATES,
-    categories: DEFAULT_CATEGORIES,
+    templates: initial?.templates ?? DEFAULT_TEMPLATES,
+    categories: initial?.categories ?? DEFAULT_CATEGORIES,
     loaded: false,
     batches: [],
     batchesLoaded: false,
@@ -373,11 +431,13 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
           ? payload.templates.map(t => (t.categoria ? t : { ...t, categoria: 'Non assegnato' }))
           : DEFAULT_TEMPLATES;
         const queuedCategories = payload.categories.length > 0 ? payload.categories : DEFAULT_CATEGORIES;
+        const nextQueuedCategories = queuedCategories.includes('Non assegnato')
+          ? queuedCategories
+          : ['Non assegnato', ...queuedCategories];
+        writeCache(companyId, queuedTemplates, nextQueuedCategories);
         set({
           templates: queuedTemplates,
-          categories: queuedCategories.includes('Non assegnato')
-            ? queuedCategories
-            : ['Non assegnato', ...queuedCategories],
+          categories: nextQueuedCategories,
           loaded: true,
         });
         return;
@@ -388,15 +448,27 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
         if (!get().loaded) set({ loaded: true });
         return;
       }
-      // Lettura riuscita: un elenco vuoto è uno stato reale (l'azienda non ha
-      // ancora salvato nulla) e mostra la composizione di esempio.
-      const loadedTemplates = templates.length > 0
-        ? templates.map(t => (t.categoria ? t : { ...t, categoria: 'Non assegnato' }))
+      // Lettura riuscita. Un elenco VUOTO non deve cancellare i prodotti noti:
+      // il server può rispondere vuoto per un errore transitorio o perché il
+      // salvataggio non è ancora arrivato. In tal caso preferiamo la cache
+      // locale, così i prodotti non vengono rimpiazzati dai predefiniti.
+      let sourceTemplates = templates;
+      let sourceCategories = categories;
+      if (templates.length === 0) {
+        const cached = readCache(companyId);
+        if (cached) {
+          sourceTemplates = cached.templates;
+          sourceCategories = cached.categories;
+        }
+      }
+      const loadedTemplates = sourceTemplates.length > 0
+        ? sourceTemplates.map(t => (t.categoria ? t : { ...t, categoria: 'Non assegnato' }))
         : DEFAULT_TEMPLATES;
-      const loadedCategories = categories.length > 0 ? categories : DEFAULT_CATEGORIES;
+      const loadedCategories = sourceCategories.length > 0 ? sourceCategories : DEFAULT_CATEGORIES;
       const nextCategories = loadedCategories.includes('Non assegnato')
         ? loadedCategories
         : ['Non assegnato', ...loadedCategories];
+      writeCache(companyId, loadedTemplates, nextCategories);
       set({ templates: loadedTemplates, categories: nextCategories, loaded: true });
     },
     addTemplate: (template) => apply((s) => ({ ...s, templates: [...s.templates, template] })),
