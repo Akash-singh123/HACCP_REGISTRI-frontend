@@ -9,7 +9,7 @@ import {
   type SemiProductBatchPatch,
 } from '@/lib/api';
 import { type IngredientTemplate, type SemiProductTemplate } from '@/lib/schemas';
-import { enqueueMutation } from '@/lib/offlineQueue';
+import { enqueueMutation, getPendingMutations, hasPendingMutations } from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
 import { newId } from '@/lib/utils';
 
@@ -74,6 +74,13 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
   let pendingSaves = 0;
 
   /**
+   * Registrazioni di lotti in corso. Analogo a `pendingSaves`, ma per i lotti
+   * di produzione: evita che una lettura (`loadBatches`) sovrascriva un lotto
+   * appena registrato e ancora non presente sul server.
+   */
+  let pendingBatchSaves = 0;
+
+  /**
    * Salva la lista dei modelli. In caso di errore di rete la modifica viene
    * accodata (sincronizzata al ritorno della connessione); per ogni altro
    * errore l'eccezione viene propagata, così il chiamante può annullare la
@@ -125,6 +132,11 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
     batchesLoaded: false,
     loadBatches: async () => {
       const { items } = await activeData.semi.batches.list();
+      // Non applicare lo snapshot se un lotto è appena stato registrato
+      // (scrittura in corso) o è ancora accodato offline: il server non lo
+      // conosce ancora e l'elenco lo farebbe sparire.
+      if (pendingBatchSaves > 0) return;
+      if (await hasPendingMutations(getActiveCompany(), (k) => k.startsWith('semi.batch.'))) return;
       set({ batches: items, batchesLoaded: true });
     },
     addBatch: async (payload) => {
@@ -157,6 +169,7 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       };
       const previous = get().batches;
       set({ batches: [created, ...previous] });
+      pendingBatchSaves += 1;
       try {
         const { item } = await activeData.semi.batches.upsert(nextPayload);
         set({ batches: get().batches.map((b) => (b.id === tempId ? item : b)) });
@@ -168,6 +181,8 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
         }
         set({ batches: previous });
         throw err;
+      } finally {
+        pendingBatchSaves -= 1;
       }
     },
     updateBatch: async (patch) => {
@@ -188,6 +203,7 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
           : {}),
       };
       set({ batches: previous.map((b) => (b.id === patch.id ? merged : b)) });
+      pendingBatchSaves += 1;
       try {
         const { item } = await activeData.semi.batches.update(patch);
         set({ batches: get().batches.map((b) => (b.id === item.id ? item : b)) });
@@ -198,6 +214,8 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
         }
         set({ batches: previous });
         throw err;
+      } finally {
+        pendingBatchSaves -= 1;
       }
     },
     consumeBatch: async (id, consumed, opts) => {
@@ -230,6 +248,34 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       // vecchio della modifica locale: non applicarlo (evita di far sparire
       // dall'interfaccia un prodotto appena creato).
       if (pendingSaves > 0) return;
+      // Un salvataggio dei modelli ancora accodato offline (fallito per rete) è
+      // più recente dello snapshot del server, che non lo contiene: applico
+      // l'ultima intenzione locale invece del server, altrimenti i prodotti
+      // appena creati sparirebbero dall'elenco.
+      const companyId = getActiveCompany();
+      if (companyId) {
+        const queued = (await getPendingMutations(companyId)).filter(
+          (m) => m.kind === 'semi.templates.save'
+        );
+        if (queued.length > 0) {
+          const payload = queued[queued.length - 1].payload as {
+            templates: SemiProductTemplate[];
+            categories: string[];
+          };
+          const queuedTemplates = payload.templates.length > 0
+            ? payload.templates.map(t => (t.categoria ? t : { ...t, categoria: 'Non assegnato' }))
+            : DEFAULT_TEMPLATES;
+          const queuedCategories = payload.categories.length > 0 ? payload.categories : DEFAULT_CATEGORIES;
+          set({
+            templates: queuedTemplates,
+            categories: queuedCategories.includes('Non assegnato')
+              ? queuedCategories
+              : ['Non assegnato', ...queuedCategories],
+            loaded: true,
+          });
+          return;
+        }
+      }
       // Lettura riuscita: un elenco vuoto è uno stato reale (l'azienda non ha
       // ancora salvato nulla) e mostra la composizione di esempio.
       const loadedTemplates = templates.length > 0
@@ -297,10 +343,13 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
   };
 });
 
-// Riconciliazione degli id: dopo la sincronizzazione di un lotto creato offline,
-// sostituisce l'id provvisorio con quello assegnato dal backend, così il consumo
-// e le modifiche successive usano l'id corretto.
+// Dopo la sincronizzazione riallinea gli elenchi: i modelli/lotti accodati
+// offline sono ora sul server e lo snapshot locale (eventualmente saltato in
+// lettura per non perdere le modifiche) può essere sostituito da quello reale.
 subscribeAfterFlush((kinds, idRemap) => {
+  if (kinds.includes('semi.templates.save')) {
+    void useSemiProductsStore.getState().load();
+  }
   if (!kinds.some((k) => k.startsWith('semi.batch.'))) return;
   const { batches } = useSemiProductsStore.getState();
   let changed = false;
@@ -311,4 +360,5 @@ subscribeAfterFlush((kinds, idRemap) => {
     return { ...batch, id: real };
   });
   if (changed) useSemiProductsStore.setState({ batches: next });
+  void useSemiProductsStore.getState().loadBatches();
 });

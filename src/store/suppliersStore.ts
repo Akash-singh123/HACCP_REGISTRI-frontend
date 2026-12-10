@@ -6,7 +6,7 @@ import {
   type Supplier,
   type SupplierPayload,
 } from '@/lib/api';
-import { enqueueMutation } from '@/lib/offlineQueue';
+import { enqueueMutation, hasPendingMutations } from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
 import { newId } from '@/lib/utils';
 
@@ -63,6 +63,10 @@ export const useSuppliersStore = create<SuppliersState>((set, get) => ({
     set({ loading: true });
     try {
       const { items } = await activeData.suppliers.list();
+      // Non applicare lo snapshot del server se una modifica è ancora accodata
+      // offline: il server non la contiene e l'elenco farebbe sparire i
+      // fornitori appena creati. Verranno riallineati al termine della sync.
+      if (await hasPendingMutations(getActiveCompany(), (k) => k.startsWith('supplier.'))) return;
       set({ items: sortByName(items) });
     } finally {
       set({ loading: false });
@@ -159,4 +163,6 @@ subscribeAfterFlush((kinds, idRemap) => {
     return { ...item, id: real };
   });
   if (changed) useSuppliersStore.setState({ items: next });
+  // I fornitori accodati offline sono ora sul server: riallineo l'elenco.
+  void useSuppliersStore.getState().load();
 });

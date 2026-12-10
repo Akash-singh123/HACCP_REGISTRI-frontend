@@ -371,6 +371,21 @@ export async function countPendingMutations(companyId: string): Promise<number> 
   return (await getPendingMutations(companyId)).length;
 }
 
+/**
+ * Vero se l'azienda ha modifiche ancora accodate il cui tipo soddisfa il
+ * predicato. Le `load` degli store lo usano per NON sovrascrivere lo stato
+ * locale ottimistico con uno snapshot del server più vecchio: le modifiche in
+ * coda non sono ancora sul server e verrebbero altrimenti perse dall'interfaccia.
+ */
+export async function hasPendingMutations(
+  companyId: string | null,
+  predicate: (kind: MutationKind) => boolean
+): Promise<boolean> {
+  if (!companyId) return false;
+  const pending = await getPendingMutations(companyId);
+  return pending.some((mutation) => predicate(mutation.kind));
+}
+
 /** Rimuove una modifica dalla coda (dopo sincronizzazione andata a buon fine). */
 export async function removePendingMutation(key: string): Promise<void> {
   const db = await getDb();

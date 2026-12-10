@@ -7,7 +7,7 @@ import {
   type BlastChilling,
   type BlastChillingPayload,
 } from '@/lib/api';
-import { enqueueMutation } from '@/lib/offlineQueue';
+import { enqueueMutation, hasPendingMutations } from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
 import { newId } from '@/lib/utils';
 
@@ -99,6 +99,9 @@ export const useBlastChillingsStore = create<BlastChillingsState>((set, get) => 
     set({ loading: true });
     try {
       const { items } = await activeData.blast.list();
+      // Non applicare lo snapshot del server se un ciclo è ancora accodato
+      // offline: il server non lo contiene e l'elenco lo farebbe sparire.
+      if (await hasPendingMutations(getActiveCompany(), (k) => k.startsWith('blast.'))) return;
       set({ records: items });
     } finally {
       set({ loading: false });
@@ -173,4 +176,6 @@ subscribeAfterFlush((kinds, idRemap) => {
     return { ...record, id: real };
   });
   if (changed) useBlastChillingsStore.setState({ records: next });
+  // I cicli accodati offline sono ora sul server: riallineo l'elenco.
+  void useBlastChillingsStore.getState().load();
 });

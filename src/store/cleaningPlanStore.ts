@@ -6,7 +6,7 @@ import {
   type CleaningPlanItem,
   type CleaningPlanItemPayload,
 } from '@/lib/api';
-import { enqueueMutation } from '@/lib/offlineQueue';
+import { enqueueMutation, hasPendingMutations } from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
 import { newId } from '@/lib/utils';
 
@@ -67,6 +67,9 @@ export const useCleaningPlanStore = create<CleaningPlanState>((set, get) => ({
     set({ loading: true });
     try {
       const { items } = await activeData.cleaningPlan.list();
+      // Non applicare lo snapshot del server se una voce è ancora accodata
+      // offline: il server non la contiene e l'elenco la farebbe sparire.
+      if (await hasPendingMutations(getActiveCompany(), (k) => k.startsWith('cleaningPlan.'))) return;
       set({ items: sortItems(items) });
     } finally {
       set({ loading: false });
@@ -160,4 +163,6 @@ subscribeAfterFlush((kinds, idRemap) => {
     return { ...item, id: real };
   });
   if (changed) useCleaningPlanStore.setState({ items: next });
+  // Le voci accodate offline sono ora sul server: riallineo l'elenco.
+  void useCleaningPlanStore.getState().load();
 });

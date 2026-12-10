@@ -7,7 +7,7 @@ import {
   type Location,
   type LocationPayload,
 } from '@/lib/api';
-import { enqueueMutation } from '@/lib/offlineQueue';
+import { enqueueMutation, hasPendingMutations } from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
 import { newId } from '@/lib/utils';
 
@@ -57,6 +57,9 @@ export const useLocationsStore = create<LocationsState>((set, get) => ({
     set({ loading: true });
     try {
       const { items } = await activeData.locations.list();
+      // Non applicare lo snapshot del server se una sede è ancora accodata
+      // offline: il server non la contiene e l'elenco la farebbe sparire.
+      if (await hasPendingMutations(getActiveCompany(), (k) => k.startsWith('location.'))) return;
       const activeId = pickActive(items, get().activeId);
       syncActive(activeId);
       set({ locations: items, activeId, loaded: true });
@@ -145,4 +148,6 @@ subscribeAfterFlush((kinds, idRemap) => {
   if (!changed) return;
   syncActive(nextActive);
   useLocationsStore.setState({ locations: next, activeId: nextActive });
+  // Le sedi accodate offline sono ora sul server: riallineo l'elenco.
+  void useLocationsStore.getState().load();
 });

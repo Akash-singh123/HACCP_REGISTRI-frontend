@@ -7,7 +7,7 @@ import {
   type IncomingFoodPayload,
   type StockStatus,
 } from '@/lib/api';
-import { enqueueMutation } from '@/lib/offlineQueue';
+import { enqueueMutation, hasPendingMutations } from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
 import { newId } from '@/lib/utils';
 
@@ -91,6 +91,10 @@ export const useIncomingFoodsStore = create<IncomingFoodsState>((set, get) => ({
     set({ loading: true });
     try {
       const { items } = await activeData.incoming.list();
+      // Non applicare lo snapshot del server se una modifica è ancora accodata
+      // offline: il server non la contiene e l'elenco farebbe sparire le voci
+      // appena create. Verranno riallineate al termine della sincronizzazione.
+      if (await hasPendingMutations(getActiveCompany(), (k) => k.startsWith('incoming.'))) return;
       set({ items: sortByDate(items) });
     } finally {
       set({ loading: false });
@@ -199,4 +203,6 @@ subscribeAfterFlush((kinds, idRemap) => {
     return { ...item, id: real };
   });
   if (changed) useIncomingFoodsStore.setState({ items: next });
+  // Le voci accodate offline sono ora sul server: riallineo l'elenco.
+  void useIncomingFoodsStore.getState().load();
 });
