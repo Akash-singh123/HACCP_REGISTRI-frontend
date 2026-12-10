@@ -81,6 +81,16 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
   let pendingBatchSaves = 0;
 
   /**
+   * Revisione locale, incrementata a ogni scrittura locale (modelli o lotti).
+   * Una lettura (`load`/`loadBatches`) registra la revisione all'inizio della
+   * richiesta e scarta lo snapshot ricevuto se nel frattempo è avvenuta una
+   * scrittura: quello snapshot precederebbe la modifica locale e la farebbe
+   * "sparire". Copre la corsa in cui la lettura PARTE prima di un salvataggio
+   * ma si conclude dopo, quando `pendingSaves` è già tornato a zero.
+   */
+  let localRevision = 0;
+
+  /**
    * Salva la lista dei modelli. In caso di errore di rete la modifica viene
    * accodata (sincronizzata al ritorno della connessione); per ogni altro
    * errore l'eccezione viene propagata, così il chiamante può annullare la
@@ -113,6 +123,7 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
     const previous = { templates: get().templates, categories: get().categories };
     const next = mutate(previous);
     set({ templates: next.templates, categories: next.categories });
+    localRevision += 1;
     pendingSaves += 1;
     try {
       await saveOrQueue(next.templates, next.categories);
@@ -131,7 +142,11 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
     batches: [],
     batchesLoaded: false,
     loadBatches: async () => {
+      // Revisione al momento della richiesta: se durante l'attesa avviene una
+      // scrittura locale, lo snapshot letto è più vecchio e va scartato.
+      const revisionAtStart = localRevision;
       const { items } = await activeData.semi.batches.list();
+      if (localRevision !== revisionAtStart) return;
       // Non applicare lo snapshot se un lotto è appena stato registrato
       // (scrittura in corso) o è ancora accodato offline: il server non lo
       // conosce ancora e l'elenco lo farebbe sparire.
@@ -169,6 +184,7 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       };
       const previous = get().batches;
       set({ batches: [created, ...previous] });
+      localRevision += 1;
       pendingBatchSaves += 1;
       try {
         const { item } = await activeData.semi.batches.upsert(nextPayload);
@@ -203,6 +219,7 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
           : {}),
       };
       set({ batches: previous.map((b) => (b.id === patch.id ? merged : b)) });
+      localRevision += 1;
       pendingBatchSaves += 1;
       try {
         const { item } = await activeData.semi.batches.update(patch);
@@ -231,6 +248,9 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       // La risposta è già validata e normalizzata dal layer API (schema Zod):
       // qui restano solo le regole di presentazione — categoria di fallback per
       // i template storici e "Non assegnato" sempre presente.
+      // Revisione al momento della richiesta: se durante l'attesa avviene una
+      // scrittura locale, lo snapshot letto è più vecchio e va scartato.
+      const revisionAtStart = localRevision;
       let templates: SemiProductTemplate[];
       let categories: string[];
       try {
@@ -244,6 +264,11 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
         if (!get().loaded) set({ loaded: true });
         return;
       }
+      // Corsa lettura/scrittura: una modifica locale avvenuta mentre la richiesta
+      // era in volo rende lo snapshot obsoleto (anche quando il salvataggio è già
+      // concluso e `pendingSaves` è tornato a zero). Applicarlo farebbe sparire
+      // dall'interfaccia il prodotto appena creato.
+      if (localRevision !== revisionAtStart) return;
       // Se un salvataggio è appena partito, lo snapshot letto può essere più
       // vecchio della modifica locale: non applicarlo (evita di far sparire
       // dall'interfaccia un prodotto appena creato).
