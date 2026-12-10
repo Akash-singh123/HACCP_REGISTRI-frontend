@@ -9,7 +9,13 @@ import {
   type SemiProductBatchPatch,
 } from '@/lib/api';
 import { type IngredientTemplate, type SemiProductTemplate } from '@/lib/schemas';
-import { enqueueMutation, getPendingMutations, hasPendingMutations } from '@/lib/offlineQueue';
+import {
+  enqueueMutation,
+  getPendingMutations,
+  hasPendingMutations,
+  removePendingMutation,
+  type PendingMutation,
+} from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
 import { newId } from '@/lib/utils';
 
@@ -91,21 +97,80 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
   let localRevision = 0;
 
   /**
-   * Salva la lista dei modelli. In caso di errore di rete la modifica viene
-   * accodata (sincronizzata al ritorno della connessione); per ogni altro
-   * errore l'eccezione viene propagata, così il chiamante può annullare la
-   * modifica ottimistica e segnalare il fallimento all'utente.
+   * Catena dei salvataggi dei modelli: le scritture vengono inviate una alla
+   * volta, in ordine di chiamata. Senza serializzazione due salvataggi
+   * ravvicinati (es. aggiunta del prodotto e poi di un ingrediente) possono
+   * arrivare al server in ordine inverso: vincerebbe lo snapshot più vecchio e
+   * la modifica più recente sparirebbe dal server.
    */
-  const saveOrQueue = async (templates: SemiProductTemplate[], categories: string[]) => {
-    try {
-      await activeData.semi.save({ templates, categories });
-    } catch (err) {
-      if (isOfflineError(err)) {
-        await queueMutation('semi.templates.save', { templates, categories });
-        return;
-      }
-      throw err;
+  let writeChain: Promise<void> = Promise.resolve();
+
+  /**
+   * Rimuove dalla coda le mutazioni ormai superate da una scrittura diretta
+   * andata a buon fine. Lasciarle in coda verrebbero rieseguite al flush
+   * successivo riportando il server a uno stato precedente: è proprio ciò che
+   * fa "sparire" i dati aggiunti dopo un fallimento offline.
+   */
+  const dropSuperseded = async (
+    predicate: (mutation: PendingMutation) => boolean
+  ): Promise<void> => {
+    const companyId = getActiveCompany();
+    if (!companyId) return;
+    const pending = await getPendingMutations(companyId);
+    for (const mutation of pending) {
+      if (predicate(mutation)) await removePendingMutation(mutation.key);
     }
+  };
+
+  /** Vero se la mutazione in coda riguarda lo stesso lotto/riga indicati. */
+  const matchesBatch = (
+    mutation: PendingMutation,
+    target: { id?: string; lotto?: string }
+  ): boolean => {
+    if (mutation.kind === 'semi.batch.upsert') {
+      if (!target.lotto) return false;
+      const p = mutation.payload as SemiProductBatchPayload;
+      return String(p.lotto ?? '').trim().toLowerCase() === target.lotto.trim().toLowerCase();
+    }
+    if (mutation.kind === 'semi.batch.update') {
+      if (!target.id) return false;
+      const p = mutation.payload as SemiProductBatchPatch;
+      return p.id === target.id;
+    }
+    return false;
+  };
+
+  /**
+   * Salva la lista dei modelli. Le scritture sono serializzate: l'ultimo
+   * snapshot chiamato è l'ultimo a raggiungere il server, quindi lo stato finale
+   * coincide sempre con l'ultima modifica locale. In caso di errore di rete la
+   * modifica viene accodata (sincronizzata al ritorno della connessione); per
+   * ogni altro errore l'eccezione viene propagata, così il chiamante può
+   * annullare la modifica ottimistica e segnalare il fallimento all'utente.
+   */
+  const saveOrQueue = (
+    templates: SemiProductTemplate[],
+    categories: string[]
+  ): Promise<void> => {
+    const run = writeChain.then(async () => {
+      try {
+        await activeData.semi.save({ templates, categories });
+        // Scrittura diretta riuscita: eventuali snapshot dei modelli rimasti in
+        // coda sono ora superati e vanno rimossi, altrimenti il prossimo flush
+        // riscriverebbe una versione precedente facendo sparire i prodotti
+        // creati dopo il fallimento offline.
+        await dropSuperseded((m) => m.kind === 'semi.templates.save');
+      } catch (err) {
+        if (isOfflineError(err)) {
+          await queueMutation('semi.templates.save', { templates, categories });
+          return;
+        }
+        throw err;
+      }
+    });
+    // La catena prosegue anche quando questo salvataggio fallisce.
+    writeChain = run.catch(() => {});
+    return run;
   };
 
   /**
@@ -189,6 +254,12 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       try {
         const { item } = await activeData.semi.batches.upsert(nextPayload);
         set({ batches: get().batches.map((b) => (b.id === tempId ? item : b)) });
+        // Un upsert dello stesso lotto rimasto in coda è ormai superato da
+        // questa scrittura diretta: rimuoverlo evita che il flush successivo lo
+        // riscriva con dati più vecchi.
+        await dropSuperseded(
+          (m) => m.kind === 'semi.batch.upsert' && matchesBatch(m, { lotto: nextPayload.lotto })
+        );
         return item;
       } catch (err) {
         if (isOfflineError(err)) {
@@ -224,6 +295,10 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       try {
         const { item } = await activeData.semi.batches.update(patch);
         set({ batches: get().batches.map((b) => (b.id === item.id ? item : b)) });
+        // Un upsert/update dello stesso lotto ancora in coda riscriverebbe una
+        // versione precedente (es. la quantità già consumata): va rimosso perché
+        // superato da questa scrittura diretta.
+        await dropSuperseded((m) => matchesBatch(m, { id: item.id, lotto: current.lotto }));
       } catch (err) {
         if (isOfflineError(err)) {
           await queueMutation('semi.batch.update', patch);
@@ -243,6 +318,10 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
         archiveIfEmpty: opts?.archiveIfEmpty,
       });
       set({ batches: get().batches.map((b) => (b.id === item.id ? item : b)) });
+      // Un upsert ancora in coda per lo stesso lotto riporterebbe la quantità
+      // residua a quella iniziale: va rimosso perché superato dal consumo.
+      const lotto = get().batches.find((b) => b.id === item.id)?.lotto;
+      await dropSuperseded((m) => matchesBatch(m, { id: item.id, lotto }));
     },
     load: async () => {
       // La risposta è già validata e normalizzata dal layer API (schema Zod):
@@ -251,8 +330,20 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       // Revisione al momento della richiesta: se durante l'attesa avviene una
       // scrittura locale, lo snapshot letto è più vecchio e va scartato.
       const revisionAtStart = localRevision;
-      let templates: SemiProductTemplate[];
-      let categories: string[];
+
+      // Intenzione locale ancora in coda (salvataggio dei modelli non ancora
+      // sincronizzato, tipicamente dopo un fallimento offline). È più recente
+      // dello snapshot del server — che non la contiene — quindi va applicata
+      // SIA quando la lettura riesce SIA quando fallisce. Applicarla solo a
+      // lettura riuscita faceva sparire i prodotti creati offline a ogni rientro
+      // nell'app senza rete: la lettura falliva e si usciva prima di leggerla.
+      const companyId = getActiveCompany();
+      const queued = companyId
+        ? (await getPendingMutations(companyId)).filter((m) => m.kind === 'semi.templates.save')
+        : [];
+
+      let templates: SemiProductTemplate[] | null = null;
+      let categories: string[] | null = null;
       try {
         const res = await activeData.semi.get();
         templates = res.templates;
@@ -261,8 +352,6 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
         // Lettura fallita (rete o payload non valido): NON sovrascrivere lo
         // stato locale con i valori predefiniti, altrimenti i modelli già
         // mostrati all'utente verrebbero sostituiti da prodotti fittizi.
-        if (!get().loaded) set({ loaded: true });
-        return;
       }
       // Corsa lettura/scrittura: una modifica locale avvenuta mentre la richiesta
       // era in volo rende lo snapshot obsoleto (anche quando il salvataggio è già
@@ -273,33 +362,31 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       // vecchio della modifica locale: non applicarlo (evita di far sparire
       // dall'interfaccia un prodotto appena creato).
       if (pendingSaves > 0) return;
-      // Un salvataggio dei modelli ancora accodato offline (fallito per rete) è
-      // più recente dello snapshot del server, che non lo contiene: applico
-      // l'ultima intenzione locale invece del server, altrimenti i prodotti
-      // appena creati sparirebbero dall'elenco.
-      const companyId = getActiveCompany();
-      if (companyId) {
-        const queued = (await getPendingMutations(companyId)).filter(
-          (m) => m.kind === 'semi.templates.save'
-        );
-        if (queued.length > 0) {
-          const payload = queued[queued.length - 1].payload as {
-            templates: SemiProductTemplate[];
-            categories: string[];
-          };
-          const queuedTemplates = payload.templates.length > 0
-            ? payload.templates.map(t => (t.categoria ? t : { ...t, categoria: 'Non assegnato' }))
-            : DEFAULT_TEMPLATES;
-          const queuedCategories = payload.categories.length > 0 ? payload.categories : DEFAULT_CATEGORIES;
-          set({
-            templates: queuedTemplates,
-            categories: queuedCategories.includes('Non assegnato')
-              ? queuedCategories
-              : ['Non assegnato', ...queuedCategories],
-            loaded: true,
-          });
-          return;
-        }
+      // Applico l'ultima intenzione locale in coda, indipendentemente dall'esito
+      // della lettura: è la verità più recente sull'anagrafica.
+      if (queued.length > 0) {
+        const payload = queued[queued.length - 1].payload as {
+          templates: SemiProductTemplate[];
+          categories: string[];
+        };
+        const queuedTemplates = payload.templates.length > 0
+          ? payload.templates.map(t => (t.categoria ? t : { ...t, categoria: 'Non assegnato' }))
+          : DEFAULT_TEMPLATES;
+        const queuedCategories = payload.categories.length > 0 ? payload.categories : DEFAULT_CATEGORIES;
+        set({
+          templates: queuedTemplates,
+          categories: queuedCategories.includes('Non assegnato')
+            ? queuedCategories
+            : ['Non assegnato', ...queuedCategories],
+          loaded: true,
+        });
+        return;
+      }
+      if (templates === null || categories === null) {
+        // Lettura fallita e nessuna modifica locale in coda: mantieni lo stato
+        // corrente (niente prodotti fittizi, niente perdita di quanto mostrato).
+        if (!get().loaded) set({ loaded: true });
+        return;
       }
       // Lettura riuscita: un elenco vuoto è uno stato reale (l'azienda non ha
       // ancora salvato nulla) e mostra la composizione di esempio.

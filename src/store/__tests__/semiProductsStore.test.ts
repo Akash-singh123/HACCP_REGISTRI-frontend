@@ -55,18 +55,25 @@ vi.mock('@/lib/api', () => {
   };
 });
 
-import { activeData, setActiveCompany } from '@/lib/api';
+import { activeData, ApiError, setActiveCompany } from '@/lib/api';
+import { countPendingMutations, getPendingMutations, removePendingMutation } from '@/lib/offlineQueue';
 import { useSemiProductsStore } from '@/store/semiProductsStore';
 
 const get = vi.mocked(activeData.semi.get);
+const save = vi.mocked(activeData.semi.save);
 const listBatches = vi.mocked(activeData.semi.batches.list);
 const companyId = 'co-test';
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   get.mockResolvedValue({ templates: [], categories: [] });
+  save.mockImplementation(async () => ({ ok: true }));
   listBatches.mockResolvedValue({ items: [] });
   setActiveCompany(companyId);
+  // Isola i test: svuota la coda offline residua dell'azienda di test.
+  for (const mutation of await getPendingMutations(companyId)) {
+    await removePendingMutation(mutation.key);
+  }
   useSemiProductsStore.setState({
     templates: [],
     categories: [],
@@ -153,5 +160,117 @@ describe('semiProductsStore', () => {
 
     expect(useSemiProductsStore.getState().batches).toHaveLength(1);
     expect(useSemiProductsStore.getState().batches[0].lotto).toBe('RG-1');
+  });
+
+  it('serializza i salvataggi: il server riceve per ultimo lo snapshot più recente', async () => {
+    // Salvataggi bloccati finché non li risolviamo: la serializzazione deve
+    // impedire al secondo di partire prima che il primo sia concluso.
+    const resolvers: Array<(v: { ok: boolean }) => void> = [];
+    save.mockImplementation(
+      () => new Promise((resolve) => {
+        resolvers.push(resolve);
+      }),
+    );
+
+    const first = useSemiProductsStore.getState().addTemplate({
+      nome: 'Sugo Bolognese',
+      ingredienti: [{ nome: 'Carne macinata' }],
+    });
+    const second = useSemiProductsStore.getState().addTemplate({
+      nome: 'Ragù',
+      ingredienti: [{ nome: 'Carne macinata' }],
+    });
+
+    await new Promise((r) => setTimeout(r, 0));
+    // Il secondo salvataggio non è ancora partito.
+    expect(save).toHaveBeenCalledTimes(1);
+
+    resolvers[0]({ ok: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(save).toHaveBeenCalledTimes(2);
+
+    // L'ultima scrittura contiene entrambi i prodotti: nessuna sovrascrittura
+    // da parte di uno snapshot più vecchio.
+    const last = save.mock.calls[1][0] as { templates: { nome: string }[] };
+    expect(last.templates.map((t) => t.nome)).toEqual(
+      expect.arrayContaining(['Sugo Bolognese', 'Ragù']),
+    );
+
+    resolvers[1]({ ok: true });
+    await Promise.all([first, second]);
+  });
+
+  it('rimuove dalla coda un salvataggio superato da una scrittura diretta riuscita', async () => {
+    // Primo salvataggio offline: finisce in coda.
+    save.mockRejectedValueOnce(new ApiError('offline', 0));
+    await useSemiProductsStore.getState().addTemplate({
+      nome: 'Sugo Bolognese',
+      ingredienti: [{ nome: 'Carne macinata' }],
+    });
+    expect(await countPendingMutations(companyId)).toBe(1);
+
+    // Torna online: un nuovo salvataggio diretto riesce e rende superata la
+    // voce in coda, che altrimenti al prossimo flush riporterebbe il server
+    // allo stato precedente (senza il prodotto appena creato).
+    await useSemiProductsStore.getState().addTemplate({
+      nome: 'Ragù',
+      ingredienti: [{ nome: 'Carne macinata' }],
+    });
+    expect(await countPendingMutations(companyId)).toBe(0);
+  });
+
+  it('a ogni rientro mostra i prodotti creati offline anche se la lettura fallisce', async () => {
+    // Creazione offline: il salvataggio fallisce e finisce in coda.
+    save.mockRejectedValueOnce(new ApiError('offline', 0));
+    await useSemiProductsStore.getState().addTemplate({
+      nome: 'Pesto',
+      ingredienti: [{ nome: 'Basilico' }, { nome: 'Pinoli' }],
+    });
+    expect(await countPendingMutations(companyId)).toBe(1);
+
+    // Rientro nell'app: lo store riparte dai valori iniziali e la lettura dal
+    // server fallisce (nessuna rete). Il prodotto accodato deve riapparire,
+    // altrimenti "sparisce" a ogni riapertura senza connessione.
+    useSemiProductsStore.setState({
+      templates: [],
+      categories: [],
+      loaded: false,
+      batches: [],
+      batchesLoaded: false,
+    });
+    get.mockRejectedValueOnce(new ApiError('offline', 0));
+
+    await useSemiProductsStore.getState().load();
+
+    expect(useSemiProductsStore.getState().templates.map((t) => t.nome)).toContain('Pesto');
+  });
+
+  it('rimuove dalla coda un lotto superato da una scrittura diretta riuscita', async () => {
+    const upsert = vi.mocked(activeData.semi.batches.upsert);
+    upsert.mockRejectedValueOnce(new ApiError('offline', 0));
+    await useSemiProductsStore.getState().addBatch({ prodotto: 'Ragù', lotto: 'RG-1' });
+    expect(await countPendingMutations(companyId)).toBe(1);
+
+    upsert.mockImplementation(async (p) => ({
+      item: {
+        id: 'srv-batch',
+        prodotto: p.prodotto,
+        lotto: p.lotto,
+        dataProduzione: p.dataProduzione ?? '',
+        dataScadenza: p.dataScadenza ?? '',
+        quantitaIniziale: p.quantitaIniziale ?? null,
+        quantitaResidua: p.quantitaResidua ?? null,
+        unita: p.unita ?? '',
+        categoria: p.categoria ?? '',
+        ingredienti: p.ingredienti ?? [],
+        note: p.note ?? '',
+        stato: 'active' as const,
+        archiviatoIl: null,
+        scartatoIl: null,
+        createdAt: 0,
+      },
+    }));
+    await useSemiProductsStore.getState().addBatch({ prodotto: 'Ragù', lotto: 'RG-1' });
+    expect(await countPendingMutations(companyId)).toBe(0);
   });
 });
