@@ -247,10 +247,10 @@ export default function Semilavorati({
   };
 
   /**
-   * Diagnostica semilavorati: esegue lettura e scrittura reali verso il backend
-   * usando l'azienda attiva e mostra l'esito a schermo. Serve a capire, anche
-   * da telefono (senza console), se il problema è nella lettura o nella
-   * scrittura, e se un prodotto scritto dal dispositivo viene poi ritrovato.
+   * Diagnostica semilavorati: esegue una lettura reale del backend usando
+   * l'azienda attiva e mostra l'esito a schermo. Serve a capire, anche da
+   * telefono (senza console), se la lettura dell'anagrafica funziona. È in
+   * sola consultazione: non scrive nulla sul server.
    */
   const runDiagnostics = async () => {
     setDiagOpen(true);
@@ -288,26 +288,6 @@ export default function Semilavorati({
         const r = await activeData.semi.get();
         log(`OK · ${r.templates.length} prodotti, ${r.categories.length} categorie`);
         log('Nomi: ' + JSON.stringify(r.templates.map((t) => t.nome)).slice(0, 400));
-      } catch (e) { log('ERRORE · ' + fmtErr(e)); }
-
-      log('');
-      log('3) SCRITTURA DI PROVA (semi.save)');
-      const marker = 'DIAG ' + new Date().toLocaleTimeString('it-IT');
-      const testTemplates = [...templates, { nome: marker, ingredienti: [{ nome: 'Acqua' }] }];
-      try {
-        await activeData.semi.save({ templates: testTemplates, categories });
-        log(`OK · inviato dal dispositivo (prodotto "${marker}")`);
-      } catch (e) { log('ERRORE · ' + fmtErr(e)); }
-
-      log('');
-      log('4) RILETTURA GREZZA DOPO LA SCRITTURA');
-      try {
-        const raw = await invokeFunction('haccp-data', { action: 'semi.get' }, companyId ? { 'x-company-id': companyId } : undefined);
-        const s = JSON.stringify(raw);
-        log('OK · ' + s.slice(0, 600));
-        log(s.includes(marker)
-          ? `>>> "${marker}" ritrovato sul server`
-          : `>>> "${marker}" NON ritrovato sul server`);
       } catch (e) { log('ERRORE · ' + fmtErr(e)); }
     } catch (e) {
       log('ERRORE GENERALE · ' + String(e));
@@ -1960,7 +1940,7 @@ export default function Semilavorati({
           <DialogHeader>
             <DialogTitle>Diagnostica semilavorati</DialogTitle>
             <DialogDescription>
-              Verifica reale di lettura e scrittura verso il server per questa azienda.
+              Lettura reale dell'anagrafica sul server per questa azienda (solo consultazione).
               {diagRunning && ' Esecuzione in corso…'}
             </DialogDescription>
           </DialogHeader>

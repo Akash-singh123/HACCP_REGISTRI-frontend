@@ -1,9 +1,11 @@
 import { invokeFunction, supabase, type FunctionError } from './supabaseClient';
 import { captureError } from './observability';
-// Solo tipi: lo schema Zod (~126 kB) viene importato on demand dentro
-// `semi.get`, l'unico punto che valida a runtime un payload non tipizzato.
-// Così zod resta fuori dal bundle di avvio dell'app.
-import type { SemiGetResponse, SemiProductTemplate } from './schemas';
+// Lo schema di validazione della risposta dei semilavorati è importato in modo
+// STATICO. Prima era caricato on demand (`await import('./schemas')`): quel
+// chunk separato, se non più presente sul server (deploy sostituito) o non
+// raggiungibile dal dispositivo, faceva fallire SEMPRE `semi.get` — e con essa
+// la lettura dell'anagrafica, facendo "sparire" i prodotti semilavorati.
+import { semiGetResponseSchema, type SemiGetResponse, type SemiProductTemplate } from './schemas';
 import type { HaccpRecord, CleaningCheck, Equipment, EquipmentKind } from '@/types/haccp';
 
 export class ApiError extends Error {
@@ -1262,7 +1264,6 @@ export const api = {
       // un errore esplicito invece di propagarsi non tipizzato.
       get: async (companyId: string): Promise<SemiGetResponse> => {
         const raw = await call<unknown>('haccp-data', { action: 'semi.get' }, companyId);
-        const { semiGetResponseSchema } = await import('./schemas');
         const parsed = semiGetResponseSchema.safeParse(raw);
         if (!parsed.success) {
           captureError(parsed.error, {

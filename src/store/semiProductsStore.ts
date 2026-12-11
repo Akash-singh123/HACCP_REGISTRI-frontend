@@ -17,6 +17,7 @@ import {
   type PendingMutation,
 } from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
+import { captureError } from '@/lib/observability';
 import { newId } from '@/lib/utils';
 
 /** Accoda una modifica se c'è un'azienda attiva (altrimenti è un no-op). */
@@ -406,10 +407,14 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
         const res = await activeData.semi.get();
         templates = res.templates;
         categories = res.categories;
-      } catch {
+      } catch (err) {
         // Lettura fallita (rete o payload non valido): NON sovrascrivere lo
         // stato locale con i valori predefiniti, altrimenti i modelli già
         // mostrati all'utente verrebbero sostituiti da prodotti fittizi.
+        // L'errore va però segnalato all'osservabilità: senza questa traccia un
+        // guasto della sola lettura resterebbe invisibile e l'utente vedrebbe
+        // soltanto i prodotti "sparire" al rientro nell'app.
+        captureError(err, { source: 'api', level: 'warning', context: { action: 'semi.get' } });
       }
       // Corsa lettura/scrittura: una modifica locale avvenuta mentre la richiesta
       // era in volo rende lo snapshot obsoleto (anche quando il salvataggio è già
