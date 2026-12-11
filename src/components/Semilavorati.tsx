@@ -15,9 +15,7 @@ import { useConfirm } from '@/components/ConfirmDialog';
 import { ConsumeLotDialog } from '@/components/ConsumeLotDialog';
 import { StockAuditDialog } from '@/components/StockAuditDialog';
 import { toast } from 'sonner';
-import { activeData, activeDocs, activePrinting, findEarlierFefoLot, getActiveCompany, pickFefoLot, readExpiryRules, resolveExpiryRule, type ConsumableLot, type LabelPayload, type PrintJob, type SemiProductBatch, type StockStatus } from '@/lib/api';
-import { invokeFunction } from '@/lib/supabaseClient';
-import { getPendingMutations } from '@/lib/offlineQueue';
+import { activeDocs, activePrinting, findEarlierFefoLot, pickFefoLot, readExpiryRules, resolveExpiryRule, type ConsumableLot, type LabelPayload, type PrintJob, type SemiProductBatch, type StockStatus } from '@/lib/api';
 import { newIdempotencyKey, printLabel, printQueue, printerRegistry, usePrintersStore } from '@/printing';
 import { ReprintDialog } from '@/components/printing/ReprintDialog';
 import { useAuth } from '@/hooks/useAuth';
@@ -187,7 +185,7 @@ export default function Semilavorati({
   // cambio sede l'elenco viene ricaricato.
   const activeLocationId = useLocationsStore((s) => s.activeId);
   const { confirm, confirmDialog } = useConfirm();
-  const { company, user } = useAuth();
+  const { company } = useAuth();
   const { loaded: printersLoaded, load: loadPrinters, defaultPrinter } = usePrintersStore();
 
   // Stampa etichette: intenzione di stampa dopo il salvataggio, storico recente e ristampa.
@@ -216,11 +214,6 @@ export default function Semilavorati({
   const [auditOpen, setAuditOpen] = useState(false);
   const [consumeState, setConsumeState] = useState<{ open: boolean; batch?: SemiProductBatch }>({ open: false });
 
-  // --- Diagnostica semilavorati: verifica scrittura/lettura dal dispositivo ---
-  const [diagOpen, setDiagOpen] = useState(false);
-  const [diagRunning, setDiagRunning] = useState(false);
-  const [diagText, setDiagText] = useState('');
-
   useEffect(() => { load(); }, [load]);
   // Carica i lotti di produzione registrati (tracciabilità, scadenze, archivio).
   useEffect(() => { loadBatches(); }, [loadBatches, activeLocationId]);
@@ -243,65 +236,6 @@ export default function Semilavorati({
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Salvataggio non riuscito');
       return false;
-    }
-  };
-
-  /**
-   * Diagnostica semilavorati: esegue una lettura reale del backend usando
-   * l'azienda attiva e mostra l'esito a schermo. Serve a capire, anche da
-   * telefono (senza console), se la lettura dell'anagrafica funziona. È in
-   * sola consultazione: non scrive nulla sul server.
-   */
-  const runDiagnostics = async () => {
-    setDiagOpen(true);
-    setDiagRunning(true);
-    const lines: string[] = [];
-    const log = (s: string) => { lines.push(s); setDiagText(lines.join('\n')); };
-    const fmtErr = (e: unknown) => {
-      const er = e as { status?: number; code?: string; message?: string };
-      return `status=${er?.status ?? '?'} · code=${er?.code ?? '-'} · ${er?.message ?? String(e)}`;
-    };
-    try {
-      const companyId = getActiveCompany();
-      log(`Online: ${navigator.onLine ? 'sì' : 'no'}`);
-      log(`Azienda (API): ${companyId ?? 'NULL'}`);
-      log(`Azienda (auth): ${company?.id ?? 'NULL'} / ${company?.name ?? '-'}`);
-      log(`Utente: ${user?.email ?? '-'}`);
-      if (companyId && typeof localStorage !== 'undefined') {
-        const raw = localStorage.getItem('alimex.semi.v1.' + companyId);
-        log(`Cache locale: ${raw ? `${raw.length} caratteri` : 'assente'}`);
-      }
-      const pending = companyId ? await getPendingMutations(companyId) : [];
-      log(`In coda offline: ${pending.length}${pending.length ? ' (' + pending.map((p) => p.kind).join(', ') + ')' : ''}`);
-      log(`Store: ${templates.length} prodotti, ${categories.length} categorie`);
-
-      log('');
-      log('1) LETTURA GREZZA (semi.get)');
-      try {
-        const raw = await invokeFunction('haccp-data', { action: 'semi.get' }, companyId ? { 'x-company-id': companyId } : undefined);
-        log('OK · ' + JSON.stringify(raw).slice(0, 600));
-      } catch (e) { log('ERRORE · ' + fmtErr(e)); }
-
-      log('');
-      log('2) LETTURA APP (semi.get + validazione)');
-      try {
-        const r = await activeData.semi.get();
-        log(`OK · ${r.templates.length} prodotti, ${r.categories.length} categorie`);
-        log('Nomi: ' + JSON.stringify(r.templates.map((t) => t.nome)).slice(0, 400));
-      } catch (e) { log('ERRORE · ' + fmtErr(e)); }
-    } catch (e) {
-      log('ERRORE GENERALE · ' + String(e));
-    } finally {
-      setDiagRunning(false);
-    }
-  };
-
-  const copyDiag = async () => {
-    try {
-      await navigator.clipboard.writeText(diagText);
-      toast.success('Risultato copiato');
-    } catch {
-      toast.error('Copia non disponibile: seleziona il testo manualmente');
     }
   };
 
@@ -1029,10 +963,6 @@ export default function Semilavorati({
                 <Cloud className="h-3 w-3" />
                 Archivio cloud attivo
               </Badge>
-              <Button variant="outline" size="sm" onClick={() => { void runDiagnostics(); }}>
-                <Info className="h-4 w-4" />
-                Diagnostica
-              </Button>
             </div>
           </div>
         </CardHeader>
@@ -1933,32 +1863,6 @@ export default function Semilavorati({
 
       {/* Storico dell'archiviazione dei lotti (audit trail). */}
       <StockAuditDialog open={auditOpen} onOpenChange={setAuditOpen} defaultScope="semi_product_batches" />
-
-      {/* Diagnostica semilavorati: esito di scrittura/lettura sul backend. */}
-      <Dialog open={diagOpen} onOpenChange={setDiagOpen}>
-        <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>Diagnostica semilavorati</DialogTitle>
-            <DialogDescription>
-              Lettura reale dell'anagrafica sul server per questa azienda (solo consultazione).
-              {diagRunning && ' Esecuzione in corso…'}
-            </DialogDescription>
-          </DialogHeader>
-          <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-muted/40 p-3 text-xs leading-relaxed">
-            {diagText || 'Avvio…'}
-          </pre>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => { void copyDiag(); }}>
-              Copia risultato
-            </Button>
-            <Button variant="outline" onClick={() => { void runDiagnostics(); }} disabled={diagRunning}>
-              {diagRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
-              Ripeti
-            </Button>
-            <Button onClick={() => setDiagOpen(false)}>Chiudi</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
       {confirmDialog}
     </div>
