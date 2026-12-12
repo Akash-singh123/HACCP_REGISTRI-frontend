@@ -10,7 +10,10 @@
 --   - PK uuid default gen_random_uuid()
 --   - created_at timestamptz default now()
 --
--- Il token è generato dal database (pgcrypto) e mai scelto dal client.
+-- Il token è generato dal database e mai scelto dal client. Si usa
+-- gen_random_uuid() (nativo di Postgres) invece di gen_random_bytes() per non
+-- dipendere dall'estensione pgcrypto, che su Supabase vive nello schema
+-- "extensions" e non è quindi risolvibile durante le migrazioni.
 -- Il ruolo 'owner' non è invitabile: il titolare resta unico e definito in sede
 -- di creazione dell'azienda.
 
@@ -19,7 +22,7 @@ create table if not exists public.company_invitations (
   company_id  uuid not null references public.companies(id) on delete cascade,
   email       text not null,
   role        text not null check (role in ('admin', 'staff', 'viewer')),
-  token       text not null unique default encode(gen_random_bytes(24), 'hex'),
+  token       text not null unique default replace(gen_random_uuid()::text, '-', ''),
   status      text not null default 'pending' check (status in ('pending', 'accepted', 'revoked')),
   invited_by  uuid references auth.users(id) on delete set null,
   created_at  timestamptz not null default now(),
