@@ -54,6 +54,22 @@ export default defineConfig(({ mode }) => {
           transformObjectKeys: true,
           unicodeEscapeSequence: false,
           disableConsoleOutput: true,
+          // Gli import dinamici di librerie (import('qrcode'), import('jspdf')…)
+          // devono restare literal: l'obfuscator gira nell'hook `transform`
+          // PRIMA che Rollup risolva i bare specifier. Se la stringa finisse
+          // nell'array (stringArray/splitStrings), Rollup non riuscirebbe più a
+          // risolvere l'import e nel bundle resterebbe il nome nudo del
+          // pacchetto → a runtime "failed to resolve module specifier".
+          // reservedStrings ha priorità su stringArrayThreshold e disabilita la
+          // trasformazione di questi literal.
+          reservedStrings: [
+            "qrcode",
+            "jsbarcode",
+            "jspdf",
+            "jszip",
+            "tesseract\\.js",
+            "@capacitor-community/bluetooth-le",
+          ],
         }),
     ],
     resolve: {
