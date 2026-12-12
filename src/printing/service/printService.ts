@@ -82,6 +82,16 @@ export async function printLabel(req: PrintRequest): Promise<PrintResult> {
   const copies = Math.min(Math.max(Math.round(req.copies ?? printer.labelFormat?.copies ?? 1), 1), 99);
   const driver = getDriver(printer.protocol);
 
+  // Il ponte di stampa ha bisogno di una destinazione locale configurata.
+  if (printer.connection === 'relay' && !printer.target) {
+    return {
+      ok: false,
+      status: 'failed',
+      confirmed: false,
+      error: 'Configura la destinazione del ponte (es. system:NomeStampante).',
+    };
+  }
+
   let jobId = req.jobId;
 
   // 1. Registra il lavoro (upsert su chiave di idempotenza: nessun duplicato).
@@ -115,6 +125,29 @@ export async function printLabel(req: PrintRequest): Promise<PrintResult> {
     bytes = await buildJobBytes(printer, payload, copies);
   } catch (e) {
     return fail(e instanceof Error ? e.message : 'Generazione etichetta non riuscita.');
+  }
+
+  // 2a. Ponte di stampa: il lavoro viene accodato sul server con i byte già
+  //     pronti. Sarà il dispositivo ponte (sempre acceso) a inviarli alla
+  //     stampante — così si stampa da qualsiasi telefono, iPhone/iPad inclusi.
+  if (printer.connection === 'relay') {
+    try {
+      await activePrinting.recordJob({
+        idempotencyKey,
+        status: 'queued',
+        copies,
+        protocol: printer.protocol,
+        driver: driver.id,
+        lotto,
+        payload,
+        printerId: printer.id,
+        target: printer.target,
+        data: bytesToBase64(bytes),
+      });
+    } catch (e) {
+      return fail(e instanceof Error ? e.message : 'Invio al ponte non riuscito.');
+    }
+    return { ok: true, jobId, status: 'queued', confirmed: false };
   }
 
   // 2. Apri il canale e invia.
@@ -175,4 +208,11 @@ export async function testPrint(printer: PrinterConfig, restaurantName?: string)
     lotto: payload.lottoProdotto,
     idempotencyKey: `test_${printer.id}_${Date.now()}`,
   });
+}
+
+/** Codifica i byte del lavoro in base64 (formato richiesto dal ponte). */
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
 }

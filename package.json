@@ -16,9 +16,14 @@
     "e2e:install": "playwright install --with-deps chromium",
     "verify": "pnpm lint && pnpm typecheck && pnpm test:run && pnpm build && pnpm security-check",
     "preview": "vite preview",
-    "security-check": "node scripts/security-check.mjs"
+    "security-check": "node scripts/security-check.mjs",
+    "native:sync": "pnpm build && cap sync ios",
+    "native:open": "cap open ios"
   },
   "dependencies": {
+    "@capacitor-community/bluetooth-le": "^8.4.0",
+    "@capacitor/core": "^8.7.1",
+    "@capacitor/ios": "^8.7.1",
     "@hookform/resolvers": "^3.9.0",
     "@radix-ui/react-accordion": "^1.2.0",
     "@radix-ui/react-alert-dialog": "^1.1.1",
@@ -84,6 +89,7 @@
     "zustand": "^4.5.0"
   },
   "devDependencies": {
+    "@capacitor/cli": "^8.7.1",
     "@eslint/js": "^9.9.0",
     "@metagptx/vite-plugin-source-locator": "latest",
     "@playwright/test": "^1.65.0",

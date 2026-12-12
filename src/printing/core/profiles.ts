@@ -43,7 +43,7 @@ export const PROTOCOLS: ProtocolInfo[] = [
 ];
 
 export interface ConnectionInfo {
-  id: 'ble' | 'classic' | 'usb' | 'serial' | 'network' | 'agent';
+  id: 'ble' | 'classic' | 'usb' | 'serial' | 'network' | 'agent' | 'relay';
   label: string;
   /** true se il browser può gestire la connessione direttamente (Web API). */
   browserNative: boolean;
@@ -55,12 +55,13 @@ export interface ConnectionInfo {
  * tramite le API del browser; in caso contrario serve il Print Agent locale.
  */
 export const CONNECTIONS: ConnectionInfo[] = [
-  { id: 'ble', label: 'Bluetooth Low Energy (BLE)', browserNative: true, hint: 'Chrome/Edge su desktop e Android. Non disponibile su iPhone/iPad.' },
+  { id: 'ble', label: 'Bluetooth Low Energy (BLE)', browserNative: true, hint: 'Chrome/Edge su desktop e Android. Nell\'app Alimex funziona anche su iPhone/iPad.' },
   { id: 'classic', label: 'Bluetooth Classic (SPP)', browserNative: false, hint: 'Non accessibile dai browser: richiede il Print Agent.' },
   { id: 'usb', label: 'USB', browserNative: true, hint: 'Chrome/Edge su desktop e Android. Non disponibile su iPhone/iPad.' },
   { id: 'serial', label: 'Seriale (COM)', browserNative: true, hint: 'Chrome/Edge su desktop. Supporto mobile limitato.' },
   { id: 'network', label: 'Rete locale (LAN)', browserNative: false, hint: 'Socket TCP non disponibili dai browser: richiede il Print Agent.' },
   { id: 'agent', label: 'Print Agent locale', browserNative: false, hint: 'Componente da installare una volta: copre LAN, USB e iOS/iPad.' },
+  { id: 'relay', label: 'Ponte di stampa (qualsiasi dispositivo)', browserNative: false, hint: 'Stampa da qualsiasi telefono, iPhone/iPad inclusi: serve un piccolo dispositivo sempre acceso (il ponte).' },
 ];
 
 export function presetById(id: string): LabelFormatPreset | undefined {

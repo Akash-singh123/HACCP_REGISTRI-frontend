@@ -5,15 +5,19 @@
 // quale richiede il Print Agent, così l'utente sa in anticipo cosa aspettarsi.
 
 import type { PrinterConnection } from '@/lib/api';
+import { isNativeApp } from '@/lib/nativeApp';
 import { AgentTransport, ClassicAgentTransport, NetworkAgentTransport } from './agent';
 import { WebBluetoothTransport, isWebBluetoothAvailable } from './webbluetooth';
+import { NativeBluetoothTransport } from './nativebluetooth';
 import { WebUsbTransport, isWebUsbAvailable } from './webusb';
 import { WebSerialTransport, isWebSerialAvailable } from './webserial';
-import type { PrintTransport } from './types';
+import { TransportError, type PrintTransport } from './types';
 
 export * from './types';
 export { probeAgent, listAgentPrinters, DEFAULT_AGENT_URL } from './agent';
 export { isWebBluetoothAvailable, BLE_PRINTER_PROFILES } from './webbluetooth';
+export { pickBleChannel, NativeBluetoothTransport } from './nativebluetooth';
+export type { ResolvedBleChannel } from './nativebluetooth';
 export { isWebUsbAvailable } from './webusb';
 export { isWebSerialAvailable } from './webserial';
 
@@ -21,7 +25,10 @@ export { isWebSerialAvailable } from './webserial';
 export function createTransport(connection: PrinterConnection): PrintTransport {
   switch (connection) {
     case 'ble':
-      return new WebBluetoothTransport();
+      // Nell'app nativa il Bluetooth è esposto dal plugin Capacitor: è l'unico
+      // modo per stampare via Bluetooth da iPhone/iPad, dove il browser non
+      // offre alcuna API.
+      return isNativeApp() ? new NativeBluetoothTransport() : new WebBluetoothTransport();
     case 'usb':
       return new WebUsbTransport();
     case 'serial':
@@ -32,13 +39,17 @@ export function createTransport(connection: PrinterConnection): PrintTransport {
       return new ClassicAgentTransport();
     case 'agent':
       return new AgentTransport();
+    case 'relay':
+      // Il ponte non apre un canale locale: il lavoro viene accodato al server
+      // (vedi printService). Non esiste un trasporto per questa modalità.
+      throw new TransportError('Il ponte di stampa non richiede una connessione locale.', 'relay_no_transport');
     default:
       return new AgentTransport();
   }
 }
 
 /** Come un canale può essere utilizzato sul dispositivo corrente. */
-export type ConnectionSupport = 'native' | 'agent' | 'unsupported';
+export type ConnectionSupport = 'native' | 'agent' | 'relay' | 'unsupported';
 
 /** Dispositivo mobile iOS/iPadOS: nessuna Web API di stampa disponibile. */
 export function isAppleMobile(): boolean {
@@ -55,6 +66,8 @@ export function isAppleMobile(): boolean {
 export function connectionSupport(connection: PrinterConnection): ConnectionSupport {
   switch (connection) {
     case 'ble':
+      // Nell'app nativa (iOS incluso) il Bluetooth è gestito dal plugin.
+      if (isNativeApp()) return 'native';
       return isWebBluetoothAvailable() ? 'native' : 'unsupported';
     case 'usb':
       return isWebUsbAvailable() ? 'native' : 'unsupported';
@@ -65,6 +78,9 @@ export function connectionSupport(connection: PrinterConnection): ConnectionSupp
     case 'agent':
       // Sempre delegabili al Print Agent locale.
       return 'agent';
+    case 'relay':
+      // Accoda il lavoro al server: funziona da qualsiasi dispositivo, iPhone incluso.
+      return 'relay';
     default:
       return 'unsupported';
   }

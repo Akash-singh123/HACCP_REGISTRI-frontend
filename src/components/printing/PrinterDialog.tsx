@@ -198,21 +198,22 @@ export function PrinterDialog({ open, onOpenChange, printer, restaurantName, onS
               className={
                 support === 'native'
                   ? 'border-success/40 bg-success/10'
-                  : support === 'agent'
-                    ? 'border-info/40 bg-info/10'
-                    : 'border-warning/40 bg-warning/10'
+                  : support === 'unsupported'
+                    ? 'border-warning/40 bg-warning/10'
+                    : 'border-info/40 bg-info/10'
               }
             >
               {support === 'native' ? (
                 <CheckCircle2 className="h-4 w-4 text-success" />
-              ) : support === 'agent' ? (
-                <Info className="h-4 w-4 text-info" />
-              ) : (
+              ) : support === 'unsupported' ? (
                 <AlertTriangle className="h-4 w-4 text-warning" />
+              ) : (
+                <Info className="h-4 w-4 text-info" />
               )}
               <AlertDescription className="text-xs">
                 {support === 'native' && 'Compatibile direttamente con questo dispositivo (Web API del browser).'}
                 {support === 'agent' && 'Richiede il Print Agent locale installato su questo dispositivo.'}
+                {support === 'relay' && 'Stampa da qualsiasi telefono (iPhone/iPad inclusi): il lavoro va in coda e viene inviato dal dispositivo ponte.'}
                 {support === 'unsupported' && 'Non supportato dal browser su questo dispositivo: usa il Print Agent.'}
                 {' '}
                 {connectionInfo.hint}
@@ -319,6 +320,26 @@ function AddressFields({
             placeholder="tcp://192.168.1.50:9100 oppure system:NomeStampante"
           />
         </div>
+      </div>
+    );
+  }
+
+  if (connection === 'relay') {
+    return (
+      <div className="space-y-3">
+        <div className="space-y-1.5">
+          <Label className="field-label">Destinazione sul ponte</Label>
+          <Input
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            placeholder="system:NomeStampante  ·  serial:COM3  ·  tcp://192.168.1.50:9100"
+          />
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Indica come la stampante è collegata al dispositivo ponte: <code>system:NomeStampante</code> (stampante
+          installata nel sistema), <code>serial:COM3</code> (Bluetooth SPP o adattatore USB-seriale),{' '}
+          <code>tcp://IP:9100</code> (stampante di rete).
+        </p>
       </div>
     );
   }

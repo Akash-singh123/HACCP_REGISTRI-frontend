@@ -102,10 +102,36 @@ function mapJob(j: JobRow) {
   };
 }
 
+interface AgentRow {
+  id: string;
+  name: string;
+  token: string;
+  last_seen_at: string | null;
+  created_at: string;
+}
+
+function mapAgent(a: AgentRow) {
+  return {
+    id: a.id,
+    name: a.name,
+    token: a.token,
+    lastSeenAt: a.last_seen_at,
+    createdAt: a.created_at,
+  };
+}
+
+/** Token opaco (48 caratteri esadecimali) per autenticare un ponte di stampa. */
+function newAgentToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 const PRINTER_COLUMNS =
   'id, name, manufacturer, model, connection, protocol, driver, address, label_format, target, is_default, created_at, updated_at';
 const JOB_COLUMNS =
   'id, printer_id, idempotency_key, status, copies, protocol, driver, lotto, payload, error, attempts, created_at, updated_at';
+const AGENT_COLUMNS = 'id, name, token, last_seen_at, created_at';
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
@@ -248,8 +274,15 @@ Deno.serve(async (req: Request) => {
           lotto: cleanText(body.lotto, 120),
           payload: (body.payload ?? {}) as Record<string, unknown>,
           printer_id: cleanText(body.printerId, 64),
+          // Ponte di stampa: destinazione locale e byte del lavoro (base64).
+          // Presenti solo per i lavori destinati al ponte; il resto resta com'è.
+          target: cleanText(body.target, 200),
           updated_at: new Date().toISOString(),
         };
+        // I byte possono essere grandi (raster): cap a 4 MB per sicurezza.
+        if (typeof body.data === 'string' && body.data.length > 0 && body.data.length <= 4_000_000) {
+          record.data = body.data;
+        }
 
         // L'upsert con onConflict sulla chiave di idempotenza evita duplicati
         // quando il client ritenta l'invio dello stesso lavoro.
@@ -304,6 +337,50 @@ Deno.serve(async (req: Request) => {
         const { data, error } = await query;
         if (error) throw new HttpError(500, 'Errore lettura storico stampe', 'db_error');
         return json({ jobs: (data ?? []).map((j) => mapJob(j as JobRow)) });
+      }
+
+      // --------------------------------------------------------------- PONTE
+      // Un "ponte" è un dispositivo sempre acceso che preleva i lavori e li
+      // invia alla stampante locale. Il token identifica il ponte (endpoint
+      // dedicato "print-agent").
+      case 'agents.create': {
+        requireWrite(ctx);
+        const name = cleanText(body.name, 120) ?? 'Ponte di stampa';
+        const { data, error } = await ctx.admin
+          .from('print_agents')
+          .insert({ company_id: ctx.companyId, name, token: newAgentToken() })
+          .select(AGENT_COLUMNS)
+          .single();
+        if (error) throw new HttpError(500, 'Errore creazione ponte', 'db_error');
+
+        await audit(ctx, 'printAgent.create', 'print_agents', (data as AgentRow).id);
+        return json({ agent: mapAgent(data as AgentRow) });
+      }
+
+      case 'agents.list': {
+        const { data, error } = await ctx.admin
+          .from('print_agents')
+          .select(AGENT_COLUMNS)
+          .eq('company_id', ctx.companyId)
+          .order('created_at', { ascending: true });
+        if (error) throw new HttpError(500, 'Errore lettura ponti', 'db_error');
+        return json({ agents: (data ?? []).map((a) => mapAgent(a as AgentRow)) });
+      }
+
+      case 'agents.delete': {
+        requireWrite(ctx);
+        const id = cleanText(body.id, 64);
+        if (!id) throw new HttpError(400, 'Ponte non specificato', 'bad_id');
+
+        const { error } = await ctx.admin
+          .from('print_agents')
+          .delete()
+          .eq('id', id)
+          .eq('company_id', ctx.companyId);
+        if (error) throw new HttpError(500, 'Errore eliminazione ponte', 'db_error');
+
+        await audit(ctx, 'printAgent.delete', 'print_agents', id);
+        return json({ ok: true });
       }
 
       default:

@@ -692,7 +692,7 @@ export interface PublicPlans {
 // ── Stampa etichette ───────────────────────────────────────────────────────
 
 /** Tipo di connessione della stampante. */
-export type PrinterConnection = 'ble' | 'classic' | 'usb' | 'serial' | 'network' | 'agent';
+export type PrinterConnection = 'ble' | 'classic' | 'usb' | 'serial' | 'network' | 'agent' | 'relay';
 /** Linguaggio di comando della stampante. */
 export type PrintProtocol = 'escpos' | 'tspl' | 'cpcl' | 'zpl' | 'raster';
 /** Stato di un lavoro di stampa. */
@@ -782,6 +782,20 @@ export interface PrintJobRecordPayload {
   lotto?: string;
   payload?: LabelPayload | Record<string, unknown>;
   printerId?: string;
+  /** Ponte di stampa: destinazione locale sul ponte (es. system:NomeStampante). */
+  target?: string;
+  /** Ponte di stampa: byte del lavoro (base64) che il ponte invierà alla stampante. */
+  data?: string;
+}
+
+/** Ponte di stampa: dispositivo sempre acceso che invia i lavori alla stampante. */
+export interface PrintAgent {
+  id: string;
+  name: string;
+  /** Token da inserire nel dispositivo ponte (Print Agent). */
+  token: string;
+  lastSeenAt: string | null;
+  createdAt: string;
 }
 
 // ── Modulo Controllo Infestanti ────────────────────────────────────────────
@@ -1428,6 +1442,13 @@ export const api = {
       call<{ job: PrintJob }>('printing', { action: 'jobs.update', ...payload }, companyId),
     listJobs: (companyId: string, opts?: { lotto?: string; limit?: number }) =>
       call<{ jobs: PrintJob[] }>('printing', { action: 'jobs.list', ...opts }, companyId),
+    // Ponte di stampa (per la stampa da qualsiasi dispositivo, iPhone incluso).
+    listAgents: (companyId: string) =>
+      call<{ agents: PrintAgent[] }>('printing', { action: 'agents.list' }, companyId),
+    createAgent: (companyId: string, name: string) =>
+      call<{ agent: PrintAgent }>('printing', { action: 'agents.create', name }, companyId),
+    deleteAgent: (companyId: string, id: string) =>
+      call<{ ok: boolean }>('printing', { action: 'agents.delete', id }, companyId),
   },
 
   // Modulo Controllo Infestanti: piano, aree, planimetrie, postazioni, controlli,
@@ -1597,6 +1618,9 @@ export const activePrinting = {
   updateJob: (payload: { id: string; status: PrintJobStatus; error?: string; attempts?: number }) =>
     api.printing.updateJob(requireCompany(), payload),
   listJobs: (opts?: { lotto?: string; limit?: number }) => api.printing.listJobs(requireCompany(), opts),
+  listAgents: () => api.printing.listAgents(requireCompany()),
+  createAgent: (name: string) => api.printing.createAgent(requireCompany(), name),
+  deleteAgent: (id: string) => api.printing.deleteAgent(requireCompany(), id),
 };
 
 

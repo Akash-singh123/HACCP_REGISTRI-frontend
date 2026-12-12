@@ -31,6 +31,11 @@ verify_jwt = true
 [functions.push]
 verify_jwt = true
 
+# Ponte di stampa: il dispositivo locale (agent) non è un utente, si autentica
+# con l'header x-agent-token verificato dentro la funzione contro print_agents.
+[functions.print-agent]
+verify_jwt = false
+
 # Il centro avvisi espone anche l'azione "dispatch", invocata dal job pg_cron
 # (server-to-server, senza JWT utente): la verifica avviene nella funzione
 # (guard per list/mark-read, segreto x-cron-secret per dispatch).

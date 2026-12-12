@@ -1,0 +1,95 @@
+name: iOS unsigned IPA
+
+# Compila l'app iOS (Capacitor) su una macchina macOS ospitata da GitHub e
+# pubblica un .ipa NON firmato come "artifact" scaricabile.
+#
+# L'IPA non firmato viene poi firmato sul tuo iPhone con il tuo Apple ID
+# gratuito tramite AltStore/SideStore: in questo modo non serve un Mac e non
+# servono i 99 €/anno del programma sviluppatori Apple.
+#
+# Avvio manuale dalla scheda "Actions" -> "iOS unsigned IPA" -> "Run workflow".
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - 'capacitor.config.ts'
+      - 'src/**'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/ios-unsigned.yml'
+
+concurrency:
+  group: ios-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios:
+    name: Build .ipa (senza Mac, senza firma)
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Seleziona la versione di Xcode più recente disponibile sul runner:
+      # Capacitor 8 richiede Xcode 16 o superiore.
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8
+
+      - uses: actions/setup-node@v4
+        with:
+          # Capacitor CLI 8 richiede Node >= 22.
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Installa le dipendenze
+        run: pnpm install --frozen-lockfile
+
+      - name: Compila il bundle web (dist/)
+        run: pnpm build
+
+      - name: Sincronizza il progetto iOS (copia web + plugin)
+        run: npx cap sync ios
+
+      - name: Compila l'app (archivio non firmato)
+        run: |
+          cd ios/App
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Impacchetta in .ipa
+        run: |
+          cd ios/App/build/Build/Products/Release-iphoneos
+          mkdir -p Payload
+          cp -R App.app Payload/
+          zip -r Alimex-unsigned.ipa Payload
+          ls -la
+
+      - name: Carica l'IPA come artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Alimex-unsigned-ipa
+          path: ios/App/build/Build/Products/Release-iphoneos/Alimex-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30

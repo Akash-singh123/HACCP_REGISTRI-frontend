@@ -3,7 +3,7 @@
 // stampante predefinita per dispositivo, coda di stampa e storico dei lavori.
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import type { PrintJob, PrinterConfig, PrinterUpsertPayload } from '@/lib/api';
+import type { PrintAgent, PrintJob, PrinterConfig, PrinterUpsertPayload } from '@/lib/api';
 import { activePrinting } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import {
@@ -20,6 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
+import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { PrinterDialog } from './PrinterDialog';
 import { useConfirm } from '@/components/ConfirmDialog';
@@ -27,6 +28,7 @@ import { toast } from 'sonner';
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
   Info,
   Loader2,
   Pencil,
@@ -52,6 +54,9 @@ export default function PrinterManager() {
   const [queue, setQueue] = useState<QueueSnapshot>(() => printQueue.snapshot());
   const [jobs, setJobs] = useState<PrintJob[]>([]);
   const [jobsLoading, setJobsLoading] = useState(false);
+  const [agents, setAgents] = useState<PrintAgent[]>([]);
+  const [agentsLoading, setAgentsLoading] = useState(false);
+  const [creatingAgent, setCreatingAgent] = useState(false);
 
   useEffect(() => {
     void load();
@@ -86,6 +91,59 @@ export default function PrinterManager() {
   useEffect(() => {
     if (loaded) void loadJobs();
   }, [loaded, loadJobs]);
+
+  const loadAgents = useCallback(async () => {
+    setAgentsLoading(true);
+    try {
+      const { agents } = await activePrinting.listAgents();
+      setAgents(agents);
+    } catch {
+      /* ponte non disponibile: non è bloccante */
+    } finally {
+      setAgentsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (loaded) void loadAgents();
+  }, [loaded, loadAgents]);
+
+  const handleCreateAgent = async () => {
+    setCreatingAgent(true);
+    try {
+      const { agent } = await activePrinting.createAgent('Ponte di stampa');
+      setAgents((prev) => [...prev, agent]);
+      toast.success('Ponte di stampa creato', {
+        description: 'Copia il token e inseriscilo nel dispositivo ponte.',
+      });
+    } catch (e) {
+      toast.error('Creazione del ponte non riuscita', { description: e instanceof Error ? e.message : undefined });
+    } finally {
+      setCreatingAgent(false);
+    }
+  };
+
+  const handleDeleteAgent = (a: PrintAgent) => {
+    confirm({
+      title: `Eliminare il ponte "${a.name}"?`,
+      description: 'Il dispositivo ponte smetterà di ricevere i lavori di stampa. Potrai crearne uno nuovo in qualsiasi momento.',
+      confirmLabel: 'Elimina ponte',
+      onConfirm: async () => {
+        await activePrinting.deleteAgent(a.id);
+        setAgents((prev) => prev.filter((x) => x.id !== a.id));
+        toast.success('Ponte di stampa eliminato');
+      },
+    });
+  };
+
+  const handleCopyToken = async (token: string) => {
+    try {
+      await navigator.clipboard.writeText(token);
+      toast.success('Token copiato');
+    } catch {
+      toast.error('Copia non riuscita', { description: 'Copia il token manualmente.' });
+    }
+  };
 
   const defaultId = defaultPrinter()?.id ?? null;
 
@@ -222,6 +280,7 @@ export default function PrinterManager() {
                 const protocol = PROTOCOLS.find((x) => x.id === p.protocol);
                 const support = connectionSupport(p.connection);
                 const isDefault = p.id === defaultId;
+                const isRelay = p.connection === 'relay';
                 const connected = conn[p.id] ?? false;
                 return (
                   <div key={p.id} className={cn('rounded-xl border bg-card p-4', isDefault ? 'border-primary shadow-glow' : 'border-border')}>
@@ -240,15 +299,22 @@ export default function PrinterManager() {
                           {[p.manufacturer, p.model].filter(Boolean).join(' · ') || 'Modello non specificato'}
                         </p>
                       </div>
-                      <span
-                        className={cn(
-                          'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium',
-                          connected ? 'bg-success/10 text-success' : 'bg-muted text-muted-foreground'
-                        )}
-                      >
-                        <span className={cn('h-1.5 w-1.5 rounded-full', connected ? 'bg-success' : 'bg-muted-foreground/50')} />
-                        {connected ? 'Collegata' : 'Non collegata'}
-                      </span>
+                      {isRelay ? (
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-info/10 px-2.5 py-1 text-[11px] font-medium text-info">
+                          <span className="h-1.5 w-1.5 rounded-full bg-info" />
+                          Ponte di stampa
+                        </span>
+                      ) : (
+                        <span
+                          className={cn(
+                            'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium',
+                            connected ? 'bg-success/10 text-success' : 'bg-muted text-muted-foreground'
+                          )}
+                        >
+                          <span className={cn('h-1.5 w-1.5 rounded-full', connected ? 'bg-success' : 'bg-muted-foreground/50')} />
+                          {connected ? 'Collegata' : 'Non collegata'}
+                        </span>
+                      )}
                     </div>
 
                     <div className="mt-3 flex flex-wrap gap-1.5">
@@ -257,10 +323,22 @@ export default function PrinterManager() {
                       <Badge variant="outline">
                         {p.labelFormat?.widthMm ?? '?'} × {p.labelFormat?.heightMm ?? '?'} mm
                       </Badge>
-                      {support === 'unsupported' && (
-                        <Badge variant="outline" className="border-warning/50 text-warning">
-                          Serve Print Agent
-                        </Badge>
+                      {isRelay ? (
+                        p.target ? (
+                          <Badge variant="outline" className="font-mono">
+                            {p.target}
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline" className="border-warning/50 text-warning">
+                            Destinazione da configurare
+                          </Badge>
+                        )
+                      ) : (
+                        support === 'unsupported' && (
+                          <Badge variant="outline" className="border-warning/50 text-warning">
+                            Serve Print Agent
+                          </Badge>
+                        )
                       )}
                     </div>
 
@@ -269,10 +347,12 @@ export default function PrinterManager() {
                         {busyId === p.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4" />}
                         Stampa di prova
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => void handleReconnect(p)} disabled={busyId === p.id}>
-                        <Plug className="h-4 w-4" />
-                        Ricollega
-                      </Button>
+                      {!isRelay && (
+                        <Button size="sm" variant="ghost" onClick={() => void handleReconnect(p)} disabled={busyId === p.id}>
+                          <Plug className="h-4 w-4" />
+                          Ricollega
+                        </Button>
+                      )}
                       <div className="ml-auto flex items-center gap-0.5">
                         {!isDefault && (
                           <Button
@@ -326,11 +406,87 @@ export default function PrinterManager() {
             </div>
           )}
 
+          {/* Ponte di stampa: consente di stampare da qualsiasi telefono, iPhone incluso */}
+          <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <span className="grid h-10 w-10 place-items-center rounded-xl bg-info/10 text-info">
+                  <Zap className="h-5 w-5" />
+                </span>
+                <div>
+                  <p className="font-semibold">Ponte di stampa</p>
+                  <p className="text-xs text-muted-foreground">
+                    Per stampare da iPhone/iPad o da qualsiasi telefono: un piccolo dispositivo sempre acceso (mini-PC, Raspberry o vecchio
+                    PC) fa da ponte tra l&apos;app e la stampante Bluetooth.
+                  </p>
+                </div>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => void handleCreateAgent()} disabled={creatingAgent}>
+                {creatingAgent ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
+                Aggiungi ponte
+              </Button>
+            </div>
+
+            {agentsLoading && agents.length === 0 ? (
+              <div className="mt-3 flex items-center gap-2 text-sm text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Caricamento…
+              </div>
+            ) : agents.length === 0 ? (
+              <p className="mt-3 text-sm text-muted-foreground">
+                Nessun ponte configurato. Aggiungine uno, poi avvia il Print Agent sul dispositivo sempre acceso.
+              </p>
+            ) : (
+              <div className="mt-3 space-y-2">
+                {agents.map((a) => (
+                  <div key={a.id} className="rounded-lg border border-border/70 bg-card p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium">{a.name}</p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {a.lastSeenAt
+                            ? `Ultimo contatto: ${new Date(a.lastSeenAt).toLocaleString('it-IT')}`
+                            : 'Mai contattato: avvia il Print Agent sul dispositivo ponte.'}
+                        </p>
+                      </div>
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        title="Elimina ponte"
+                        aria-label={`Elimina ${a.name}`}
+                        className="h-10 w-10 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        onClick={() => handleDeleteAgent(a)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center gap-2">
+                      <Label className="sr-only">Token del ponte</Label>
+                      <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-muted/60 px-2 py-1.5 font-mono text-xs">
+                        {a.token}
+                      </code>
+                      <Button size="sm" variant="secondary" onClick={() => void handleCopyToken(a.token)}>
+                        <Copy className="h-4 w-4" />
+                        Copia
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+                <p className="text-[11px] text-muted-foreground">
+                  Sul dispositivo ponte avvia l&apos;agente indicando il token: scaricherà i lavori e li invierà alla stampante, anche se
+                  stai stampando da un iPhone.
+                </p>
+              </div>
+            )}
+          </div>
+
           <Alert className="border-info/40 bg-info/10">
             <Info className="h-4 w-4 text-info" />
             <AlertDescription className="text-xs">
               La stampa parte direttamente dal gestionale. Su Android e computer (Chrome/Edge) funzionano Bluetooth BLE, USB e seriale;
-              per LAN, Bluetooth Classic e iPhone/iPad serve il <strong>Print Agent</strong> locale, da installare una sola volta.
+              per LAN e Bluetooth Classic serve il <strong>Print Agent</strong> locale. Per stampare da <strong>iPhone/iPad</strong> o da
+              qualsiasi telefono configura una stampante con connessione <strong>Ponte di stampa</strong> e utilizza il dispositivo ponte
+              qui sopra.
             </AlertDescription>
           </Alert>
 

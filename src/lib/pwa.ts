@@ -11,6 +11,7 @@
 // proprie sottoscrizioni.
 
 import { invokeFunction } from './supabaseClient';
+import { isNativeApp } from './nativeApp';
 
 /** Chiave pubblica VAPID esposta al client via VITE_VAPID_PUBLIC_KEY. */
 const VAPID_PUBLIC_KEY = ((import.meta.env.VITE_VAPID_PUBLIC_KEY as string | undefined) ?? '').trim();
@@ -96,6 +97,10 @@ export async function promptInstall(): Promise<boolean> {
  */
 export function registerServiceWorker(onUpdateAvailable?: () => void): void {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+
+  // Nell'app nativa gli asset sono già locali: il service worker non serve e la
+  // sua registrazione (schema capacitor://) non è affidabile.
+  if (isNativeApp()) return;
 
   // In sviluppo il service worker NON va registrato: la sua cache "cache-first"
   // conserva anche i moduli serviti da Vite (es. /src/lib/haccpUtils.ts) e

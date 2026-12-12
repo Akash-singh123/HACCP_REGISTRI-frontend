@@ -45,3 +45,13 @@ blob-report/
 playwright/.cache/
 *.tsbuildinfo
 coverage/
+
+# Progetto iOS (Capacitor): si versiona il progetto, non ciò che si rigenera.
+ios/App/Pods/
+ios/App/Podfile.lock
+ios/App/build/
+ios/App/App/public/
+ios/App/App/capacitor.config.json
+ios/App/DerivedData/
+ios/App/*.xcworkspace/xcuserdata/
+ios/App/*.xcodeproj/xcuserdata/
