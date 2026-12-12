@@ -11,18 +11,24 @@
 
 import type { BleService } from '@capacitor-community/bluetooth-le';
 import type { PrinterConnection } from '@/lib/api';
-import { BLE_PRINTER_PROFILES } from './webbluetooth';
+import {
+  BLE_PRINTER_PROFILES,
+  isKnownPrinterChannel,
+  isStandardGattService,
+  printerFamilyFor,
+} from './webbluetooth';
 import {
   TransportError,
   type DiscoveredDevice,
   type PrintTransport,
   type TransportCapabilities,
   type TransportConnectOptions,
+  type TransportInspection,
   type TransportStatus,
 } from './types';
 
 /** Servizi dichiarati al plugin in fase di selezione del dispositivo. */
-const OPTIONAL_SERVICES = BLE_PRINTER_PROFILES.map((p) => p.service);
+const OPTIONAL_SERVICES = [...new Set(BLE_PRINTER_PROFILES.map((p) => p.service))];
 /** Dimensione predefinita di un pacchetto BLE (byte). Configurabile per stampante. */
 const DEFAULT_CHUNK = 180;
 /** Pausa predefinita tra i pacchetti, per non saturare il buffer della stampante. */
@@ -54,6 +60,10 @@ export interface ResolvedBleChannel {
   write: string;
   /** true se la caratteristica accetta scritture senza risposta (più veloci). */
   withoutResponse: boolean;
+  /** true se il canale appartiene a un profilo stampante riconosciuto. */
+  known: boolean;
+  /** Famiglia di stampanti riconosciuta (per la diagnostica). */
+  family?: string;
 }
 
 /** Confronto fra UUID: iOS li restituisce in maiuscolo, i profili sono minuscoli. */
@@ -63,7 +73,8 @@ function sameUuid(a: string, b: string): boolean {
 
 /**
  * Sceglie il canale di scrittura: prima i profili noti con la caratteristica
- * preferita, poi qualunque caratteristica scrivibile. Funzione pura, così è
+ * preferita, poi qualunque caratteristica scrivibile (escludendo i servizi
+ * GATT standard, che non sono canali di stampa). Funzione pura, così è
  * verificabile senza una stampante reale.
  */
 export function pickBleChannel(services: BleService[]): ResolvedBleChannel | null {
@@ -74,13 +85,26 @@ export function pickBleChannel(services: BleService[]): ResolvedBleChannel | nul
     const target =
       preferred ?? service.characteristics.find((c) => c.properties.write || c.properties.writeWithoutResponse);
     if (target) {
-      return { service: service.uuid, write: target.uuid, withoutResponse: target.properties.writeWithoutResponse };
+      return {
+        service: service.uuid,
+        write: target.uuid,
+        withoutResponse: target.properties.writeWithoutResponse,
+        known: true,
+        family: profile.label,
+      };
     }
   }
   for (const service of services) {
+    if (isStandardGattService(service.uuid)) continue;
     const target = service.characteristics.find((c) => c.properties.write || c.properties.writeWithoutResponse);
     if (target) {
-      return { service: service.uuid, write: target.uuid, withoutResponse: target.properties.writeWithoutResponse };
+      return {
+        service: service.uuid,
+        write: target.uuid,
+        withoutResponse: target.properties.writeWithoutResponse,
+        known: false,
+        family: printerFamilyFor(service.uuid),
+      };
     }
   }
   return null;
@@ -100,6 +124,7 @@ export class NativeBluetoothTransport implements PrintTransport {
   private deviceName: string | null = null;
   private serviceUuid: string | null = null;
   private characteristicUuid: string | null = null;
+  private serviceKnown = false;
   private writeWithoutResponse = true;
   private chunkSize = DEFAULT_CHUNK;
   private writeDelayMs = DEFAULT_WRITE_DELAY;
@@ -112,6 +137,22 @@ export class NativeBluetoothTransport implements PrintTransport {
 
   isConnected(): boolean {
     return !!this.deviceId && !!this.characteristicUuid;
+  }
+
+  inspect(): TransportInspection {
+    return {
+      deviceFound: !!this.deviceId,
+      deviceLabel: this.deviceName ?? this.deviceId ?? undefined,
+      channelOpen: this.isConnected(),
+      serviceUuid: this.serviceUuid,
+      characteristicUuid: this.characteristicUuid,
+      knownProfile: this.serviceKnown,
+      writeWithoutResponse: this.writeWithoutResponse,
+      chunkSize: this.chunkSize,
+      note: this.serviceUuid
+        ? printerFamilyFor(this.serviceUuid) ?? 'Canale di scrittura non riconosciuto tra i profili noti.'
+        : undefined,
+    };
   }
 
   /** Apre il selettore nativo e restituisce il dispositivo scelto. */
@@ -161,14 +202,24 @@ export class NativeBluetoothTransport implements PrintTransport {
     const services = await BleClient.getServices(deviceId);
     let service = address.serviceUuid;
     let characteristic = address.characteristicUuid;
+    let known = false;
 
     if (service && characteristic) {
-      // Canale indicato a mano: ne leggiamo solo le proprietà per scegliere
-      // correttamente fra scrittura con e senza risposta.
+      // Canale indicato a mano: va verificato che esista davvero, altrimenti
+      // la stampante risulterebbe "collegata" pur non avendo un canale valido.
       const found = services
         .find((s) => sameUuid(s.uuid, service as string))
         ?.characteristics.find((c) => sameUuid(c.uuid, characteristic as string));
-      this.writeWithoutResponse = found?.properties.writeWithoutResponse ?? true;
+      if (!found) {
+        await BleClient.disconnect(deviceId).catch(() => undefined);
+        this.deviceId = null;
+        throw new TransportError(
+          `Il servizio o la caratteristica indicati a mano non esistono su questa stampante (servizio ${service}, caratteristica ${characteristic}). Lascia vuoti i campi UUID per il riconoscimento automatico.`,
+          'ble_manual_channel_missing'
+        );
+      }
+      this.writeWithoutResponse = found.properties.writeWithoutResponse ?? true;
+      known = isKnownPrinterChannel(service, characteristic);
     } else {
       const channel = pickBleChannel(services);
       if (!channel) {
@@ -182,10 +233,12 @@ export class NativeBluetoothTransport implements PrintTransport {
       service = channel.service;
       characteristic = channel.write;
       this.writeWithoutResponse = channel.withoutResponse;
+      known = channel.known;
     }
 
     this.serviceUuid = service;
     this.characteristicUuid = characteristic;
+    this.serviceKnown = known;
   }
 
   async disconnect(): Promise<void> {
@@ -193,6 +246,7 @@ export class NativeBluetoothTransport implements PrintTransport {
     this.deviceId = null;
     this.serviceUuid = null;
     this.characteristicUuid = null;
+    this.serviceKnown = false;
     if (!deviceId) return;
     try {
       const { BleClient } = await loadBle();
@@ -231,8 +285,10 @@ export class NativeBluetoothTransport implements PrintTransport {
   }
 
   async readStatus(): Promise<TransportStatus | null> {
+    // Il canale BLE non espone lo stato fisico della stampante: possiamo dire
+    // solo se il canale è aperto, non se la stampa è avvenuta.
     return this.isConnected()
-      ? { ready: true, detail: 'Canale Bluetooth aperto' }
+      ? { ready: true, detail: 'Canale Bluetooth aperto (stato della stampante non leggibile)' }
       : { ready: false, detail: 'Bluetooth non collegato' };
   }
 

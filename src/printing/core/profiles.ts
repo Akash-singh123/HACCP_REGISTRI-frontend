@@ -1,7 +1,7 @@
 // src/printing/core/profiles.ts
 // Formati etichetta predefiniti e cataloghi di supporto (protocolli, connessioni).
 
-import type { LabelFormatConfig } from '@/lib/api';
+import type { LabelFormatConfig, PrinterConnection, PrintProtocol } from '@/lib/api';
 
 export interface LabelFormatPreset {
   id: string;
@@ -66,6 +66,96 @@ export const CONNECTIONS: ConnectionInfo[] = [
 
 export function presetById(id: string): LabelFormatPreset | undefined {
   return LABEL_PRESETS.find((p) => p.id === id);
+}
+
+/**
+ * Preset per modello/famiglia di stampante.
+ *
+ * Serve a evitare l'errore più insidioso: una stampante etichette collegata e
+ * "pronta" che però non stampa nulla perché riceve comandi in un linguaggio che
+ * non comprende. Il preset imposta il protocollo corretto per la famiglia.
+ *
+ * NOTA (verificata): le stampanti etichette 4×6 della famiglia "420B" — che
+ * comprende la UDY 420B (UdyamaPOS), la Xprinter XP-420B, la vretti 420B e la
+ * 4BARCODE 4B-2054x — NON emulano ESC/POS: parlano TSPL (con emulazione
+ * ZPL/EPL/DPL). Inviare ESC/POS a queste stampanti non produce alcuna stampa.
+ */
+export interface PrinterModelPreset {
+  id: string;
+  label: string;
+  protocol: PrintProtocol;
+  /** Tipo di connessione suggerito (facoltativo: non sempre vincolante). */
+  connection?: PrinterConnection;
+  /** Frammento di nome modello che attiva il riconoscimento automatico. */
+  match?: RegExp;
+  note: string;
+}
+
+export const PRINTER_MODELS: PrinterModelPreset[] = [
+  {
+    id: 'label-420b',
+    label: 'Etichette 4×6 (UDY 420B, XP-420B, vretti, 4Barcode)',
+    protocol: 'tspl',
+    connection: 'ble',
+    match: /(420b|420\s*b|udy|vretti|4barcode|4b-?\d|xp-?4\d\d|phomemo|rollo|tspl|label)/i,
+    note: 'Stampante etichette: usa TSPL. Questa famiglia NON emula ESC/POS.',
+  },
+  {
+    id: 'tsc-tspl',
+    label: 'TSC / Argox / Godex (etichette)',
+    protocol: 'tspl',
+    match: /(tsc|argox|godex|te2\d\d|te3\d\d|da2\d\d|tx\d\d\d)/i,
+    note: 'Stampanti etichette: TSPL / TSPL2.',
+  },
+  {
+    id: 'receipt-escpos',
+    label: 'Termica scontrini / etichette ESC/POS',
+    protocol: 'escpos',
+    match: /(58mm|80mm|xp-?5\d|xp-?8\d|goojprt|bixolon|epson|tm-?t|tm-?20|receipt|scontrin)/i,
+    note: 'Stampante termica generica: ESC/POS (raster).',
+  },
+  {
+    id: 'zebra-zpl',
+    label: 'Zebra desktop (GK, ZD, GX)',
+    protocol: 'zpl',
+    match: /(zebra|zpl|zd\d\d\d|gk420|gx4\d\d|zt\d\d\d)/i,
+    note: 'Zebra desktop: ZPL II.',
+  },
+  {
+    id: 'zebra-mobile-cpcl',
+    label: 'Zebra mobile / Honeywell (QLn, ZQ)',
+    protocol: 'cpcl',
+    match: /(qln|zq\d\d|cpcl|honeywell|rpx)/i,
+    note: 'Zebra mobile e Honeywell: CPCL.',
+  },
+];
+
+export function modelPresetById(id: string): PrinterModelPreset | undefined {
+  return PRINTER_MODELS.find((m) => m.id === id);
+}
+
+/** Suggerisce una famiglia di stampante a partire dal nome rilevato dal Bluetooth. */
+export function suggestModelByName(name?: string | null): PrinterModelPreset | null {
+  if (!name) return null;
+  return PRINTER_MODELS.find((m) => m.match?.test(name)) ?? null;
+}
+
+/**
+ * Verifica di coerenza fra il modello dichiarato e il protocollo configurato.
+ * Restituisce un avviso quando il modello riconosciuto richiede un protocollo
+ * diverso da quello scelto (causa tipica della "connessione pronta ma non
+ * stampa"). `null` = nessuna incoerenza rilevata.
+ */
+export function protocolMismatch(
+  protocol: PrintProtocol,
+  model?: string | null,
+  manufacturer?: string | null
+): PrinterModelPreset | null {
+  const sample = `${manufacturer ?? ''} ${model ?? ''}`;
+  const suggested = suggestModelByName(sample);
+  if (!suggested) return null;
+  if (suggested.protocol === protocol) return null;
+  return suggested;
 }
 
 /** Formato iniziale di default per una nuova stampante. */

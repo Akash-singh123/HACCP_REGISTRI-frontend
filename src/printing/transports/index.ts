@@ -15,7 +15,13 @@ import { TransportError, type PrintTransport } from './types';
 
 export * from './types';
 export { probeAgent, listAgentPrinters, DEFAULT_AGENT_URL } from './agent';
-export { isWebBluetoothAvailable, BLE_PRINTER_PROFILES } from './webbluetooth';
+export {
+  isWebBluetoothAvailable,
+  BLE_PRINTER_PROFILES,
+  isKnownPrinterChannel,
+  isStandardGattService,
+  printerFamilyFor,
+} from './webbluetooth';
 export { pickBleChannel, NativeBluetoothTransport } from './nativebluetooth';
 export type { ResolvedBleChannel } from './nativebluetooth';
 export { isWebUsbAvailable } from './webusb';

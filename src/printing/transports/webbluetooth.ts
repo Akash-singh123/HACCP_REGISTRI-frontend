@@ -19,6 +19,7 @@ import {
   type PrintTransport,
   type TransportCapabilities,
   type TransportConnectOptions,
+  type TransportInspection,
   type TransportStatus,
 } from './types';
 
@@ -27,21 +28,69 @@ interface BleProfile {
   service: string;
   write: string;
   read?: string;
+  /** Famiglia di stampanti a cui appartiene il profilo (mostrata in diagnostica). */
+  label?: string;
 }
 
-/** Coppie servizio/caratteristica usate dalle comuni stampanti termiche BLE. */
+/**
+ * Coppie servizio/caratteristica usate dalle comuni stampanti termiche BLE.
+ *
+ * L'ordine conta: `pickBleChannel` prova i profili in sequenza e sceglie la
+ * caratteristica preferita all'interno del primo servizio trovato. I profili
+ * più specifici vanno quindi PRIMA di quelli generici.
+ */
 export const BLE_PRINTER_PROFILES: BleProfile[] = [
+  // Stampanti etichette 4×6 (famiglia "420B": UDY 420B, Xprinter XP-420B,
+  // vretti/Vretti 420B, 4BARCODE 4B-2054x, Phomemo/Rollo e ribrandizzate).
+  // Questa famiglia NON emula ESC/POS: parla TSPL/ZPL/EPL/DPL.
+  // Servizio tipico di questi moduli Bluetooth; senza dichiararlo, su Android
+  // il browser non può nemmeno accedere al canale di scrittura.
+  { service: 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', write: 'bef8d6c9-9c21-4c9e-b632-bd58c1009f9f', label: 'Stampanti etichette 4×6 (420B, vretti, 4Barcode, XP-420B)' },
+  // Variante dello stesso modulo con caratteristica di scrittura alternativa.
+  { service: 'e7810a71-73ae-499d-8c15-faa9aef0c3f2', write: 'bef8d6c9-9c21-4c9e-b632-bd58c100031c', label: 'Stampanti etichette 4×6 (variante)' },
   // HM-10 e moduli seriali BLE (molto diffusi nelle stampanti economiche)
-  { service: '0000ffe0-0000-1000-8000-00805f9b34fb', write: '0000ffe1-0000-1000-8000-00805f9b34fb' },
+  { service: '0000ffe0-0000-1000-8000-00805f9b34fb', write: '0000ffe1-0000-1000-8000-00805f9b34fb', label: 'Moduli seriali HM-10 / CC2541' },
   // Variante ff00/ff02
   { service: '0000ff00-0000-1000-8000-00805f9b34fb', write: '0000ff02-0000-1000-8000-00805f9b34fb' },
   // Variante fff0/fff2 (notifica su fff1)
   { service: '0000fff0-0000-1000-8000-00805f9b34fb', write: '0000fff2-0000-1000-8000-00805f9b34fb', read: '0000fff1-0000-1000-8000-00805f9b34fb' },
   // "Printer Service" standard ESC/POS su BLE
-  { service: '000018f0-0000-1000-8000-00805f9b34fb', write: '00002af1-0000-1000-8000-00805f9b34fb' },
+  { service: '000018f0-0000-1000-8000-00805f9b34fb', write: '00002af1-0000-1000-8000-00805f9b34fb', label: 'Printer Service (ESC/POS su BLE)' },
   // ISSC/Microchip "Transparent UART" (Xprinter, iDPRT e affini)
-  { service: '49535343-fe7d-4ae5-8fa9-9fafd205e455', write: '49535343-8841-43f4-a8d4-ecbe34729bb3', read: '49535343-1e4d-4bd9-ba61-23c647249616' },
+  { service: '49535343-fe7d-4ae5-8fa9-9fafd205e455', write: '49535343-8841-43f4-a8d4-ecbe34729bb3', read: '49535343-1e4d-4bd9-ba61-23c647249616', label: 'ISSC / Microchip Transparent UART' },
 ];
+
+/**
+ * Servizi GATT standard che NON sono canali di stampa.
+ * Alcuni espongono caratteristiche scrivibili: scriverci è inutile e, se
+ * scelti per errore, darebbe l'illusione di una connessione "pronta" senza
+ * che nulla venga stampato. Vengono quindi ignorati nella ricerca di ripiego.
+ */
+export const STANDARD_GATT_SERVICES = new Set([
+  '00001800-0000-1000-8000-00805f9b34fb', // Generic Access
+  '00001801-0000-1000-8000-00805f9b34fb', // Generic Attribute
+  '0000180a-0000-1000-8000-00805f9b34fb', // Device Information
+  '0000180f-0000-1000-8000-00805f9b34fb', // Battery Service
+  '00001816-0000-1000-8000-00805f9b34fb', // Cycling Speed and Cadence
+  '00001812-0000-1000-8000-00805f9b34fb', // Human Interface Device
+]);
+
+/** true se l'UUID di servizio è uno standard GATT (non un canale di stampa). */
+export function isStandardGattService(uuid: string): boolean {
+  return STANDARD_GATT_SERVICES.has(uuid.toLowerCase());
+}
+
+/** true se servizio+caratteristica corrispondono a un profilo stampante noto. */
+export function isKnownPrinterChannel(service: string, characteristic: string): boolean {
+  const s = service.toLowerCase();
+  const c = characteristic.toLowerCase();
+  return BLE_PRINTER_PROFILES.some((p) => p.service.toLowerCase() === s && p.write.toLowerCase() === c);
+}
+
+/** Famiglia della stampante per il canale risolto (o undefined se sconosciuta). */
+export function printerFamilyFor(service: string): string | undefined {
+  return BLE_PRINTER_PROFILES.find((p) => p.service.toLowerCase() === service.toLowerCase())?.label;
+}
 
 /**
  * Servizi dichiarati al browser in fase di selezione del dispositivo.
@@ -88,6 +137,8 @@ export class WebBluetoothTransport implements PrintTransport {
 
   private device: BluetoothDevice | null = null;
   private characteristic: BluetoothRemoteGATTCharacteristic | null = null;
+  private serviceUuid: string | null = null;
+  private knownProfile = false;
   private writeWithoutResponse = true;
   private chunkSize = DEFAULT_CHUNK;
   private writeDelayMs = DEFAULT_WRITE_DELAY;
@@ -101,6 +152,22 @@ export class WebBluetoothTransport implements PrintTransport {
 
   isConnected(): boolean {
     return !!this.characteristic && !!this.device?.gatt?.connected;
+  }
+
+  inspect(): TransportInspection {
+    const service = this.serviceUuid;
+    const characteristic = this.characteristic?.uuid ?? null;
+    return {
+      deviceFound: !!this.device,
+      deviceLabel: this.device?.name ?? this.device?.id,
+      channelOpen: this.isConnected(),
+      serviceUuid: service,
+      characteristicUuid: characteristic,
+      knownProfile: this.knownProfile,
+      writeWithoutResponse: this.writeWithoutResponse,
+      chunkSize: this.writeWithoutResponse ? this.chunkSize : 20,
+      note: service ? printerFamilyFor(service) : 'Servizio di scrittura non riconosciuto tra i profili noti.',
+    };
   }
 
   /** Apre il selettore del browser e restituisce il dispositivo scelto. */
@@ -180,6 +247,8 @@ export class WebBluetoothTransport implements PrintTransport {
     }
 
     this.characteristic = characteristic;
+    this.serviceUuid = characteristic.service.uuid;
+    this.knownProfile = isKnownPrinterChannel(this.serviceUuid, characteristic.uuid);
     this.writeWithoutResponse = !!characteristic.properties.writeWithoutResponse;
   }
 
@@ -191,6 +260,8 @@ export class WebBluetoothTransport implements PrintTransport {
       /* nessuna azione: la disconnessione è best-effort */
     }
     this.characteristic = null;
+    this.serviceUuid = null;
+    this.knownProfile = false;
     this.device = null;
   }
 
@@ -219,7 +290,9 @@ export class WebBluetoothTransport implements PrintTransport {
   }
 
   async readStatus(): Promise<TransportStatus | null> {
-    return this.isConnected() ? { ready: true, detail: 'Canale BLE aperto' } : { ready: false, detail: 'BLE non collegato' };
+    return this.isConnected()
+      ? { ready: true, detail: 'Canale BLE aperto (stato della stampante non leggibile)' }
+      : { ready: false, detail: 'BLE non collegato' };
   }
 
   /** Recupera un dispositivo già autorizzato (nessun gesto utente). */

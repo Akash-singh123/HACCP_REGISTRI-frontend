@@ -23,9 +23,11 @@ import { Separator } from '@/components/ui/separator';
 import { Label } from '@/components/ui/label';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { PrinterDialog } from './PrinterDialog';
+import { DiagnosticsDialog } from './DiagnosticsDialog';
 import { useConfirm } from '@/components/ConfirmDialog';
 import { toast } from 'sonner';
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   Copy,
@@ -42,6 +44,12 @@ import {
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
+/** Stato del canale di stampa: collegato e, se BLE, se il servizio è riconosciuto. */
+interface ChannelInfo {
+  connected: boolean;
+  knownProfile: boolean;
+}
+
 export default function PrinterManager() {
   const { company } = useAuth();
   const { printers, loaded, loading, load, upsert, remove, setDefault, deviceDefaultId, defaultPrinter } = usePrintersStore();
@@ -49,8 +57,9 @@ export default function PrinterManager() {
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<PrinterConfig | null>(null);
+  const [diagPrinter, setDiagPrinter] = useState<PrinterConfig | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [conn, setConn] = useState<Record<string, boolean>>({});
+  const [conn, setConn] = useState<Record<string, ChannelInfo>>({});
   const [queue, setQueue] = useState<QueueSnapshot>(() => printQueue.snapshot());
   const [jobs, setJobs] = useState<PrintJob[]>([]);
   const [jobsLoading, setJobsLoading] = useState(false);
@@ -65,8 +74,15 @@ export default function PrinterManager() {
   useEffect(() => printQueue.subscribe(setQueue), []);
 
   const refreshConn = useCallback(() => {
-    const next: Record<string, boolean> = {};
-    for (const p of printers) next[p.id] = printerRegistry.isConnected(p.id);
+    const next: Record<string, ChannelInfo> = {};
+    for (const p of printers) {
+      const transport = printerRegistry.get(p.id);
+      const inspection = transport?.inspect?.();
+      next[p.id] = {
+        connected: printerRegistry.isConnected(p.id),
+        knownProfile: inspection?.knownProfile ?? false,
+      };
+    }
     setConn(next);
   }, [printers]);
 
@@ -281,7 +297,11 @@ export default function PrinterManager() {
                 const support = connectionSupport(p.connection);
                 const isDefault = p.id === defaultId;
                 const isRelay = p.connection === 'relay';
-                const connected = conn[p.id] ?? false;
+                const channelInfo = conn[p.id];
+                const connected = channelInfo?.connected ?? false;
+                // Canale aperto ma servizio di scrittura non riconosciuto: NON è
+                // "pronta". Mostrarlo come pronta è proprio l'inganno da evitare.
+                const channelWarn = p.connection === 'ble' && connected && !channelInfo?.knownProfile;
                 return (
                   <div key={p.id} className={cn('rounded-xl border bg-card p-4', isDefault ? 'border-primary shadow-glow' : 'border-border')}>
                     <div className="flex items-start justify-between gap-2">
@@ -308,11 +328,20 @@ export default function PrinterManager() {
                         <span
                           className={cn(
                             'inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium',
-                            connected ? 'bg-success/10 text-success' : 'bg-muted text-muted-foreground'
+                            channelWarn
+                              ? 'bg-warning/10 text-warning'
+                              : connected
+                                ? 'bg-success/10 text-success'
+                                : 'bg-muted text-muted-foreground'
                           )}
                         >
-                          <span className={cn('h-1.5 w-1.5 rounded-full', connected ? 'bg-success' : 'bg-muted-foreground/50')} />
-                          {connected ? 'Collegata' : 'Non collegata'}
+                          <span
+                            className={cn(
+                              'h-1.5 w-1.5 rounded-full',
+                              channelWarn ? 'bg-warning' : connected ? 'bg-success' : 'bg-muted-foreground/50'
+                            )}
+                          />
+                          {channelWarn ? 'Canale non riconosciuto' : connected ? 'Collegata' : 'Non collegata'}
                         </span>
                       )}
                     </div>
@@ -353,6 +382,10 @@ export default function PrinterManager() {
                           Ricollega
                         </Button>
                       )}
+                      <Button size="sm" variant="ghost" onClick={() => setDiagPrinter(p)}>
+                        <Activity className="h-4 w-4" />
+                        Diagnostica
+                      </Button>
                       <div className="ml-auto flex items-center gap-0.5">
                         {!isDefault && (
                           <Button
@@ -542,6 +575,18 @@ export default function PrinterManager() {
         printer={editing}
         restaurantName={company?.name}
         onSave={handleSave}
+      />
+
+      <DiagnosticsDialog
+        open={!!diagPrinter}
+        onOpenChange={(o) => {
+          if (!o) {
+            setDiagPrinter(null);
+            refreshConn();
+          }
+        }}
+        printer={diagPrinter}
+        restaurantName={company?.name}
       />
 
       {confirmDialog}

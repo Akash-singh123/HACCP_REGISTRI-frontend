@@ -7,10 +7,14 @@ import type { PrinterConfig, PrinterConnection, PrinterUpsertPayload, PrintProto
 import {
   CONNECTIONS,
   PROTOCOLS,
+  PRINTER_MODELS,
   createTransport,
   connectionSupport,
   defaultFormat,
+  modelPresetById,
+  protocolMismatch,
   resolveFormat,
+  suggestModelByName,
 } from '@/printing';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
@@ -75,6 +79,32 @@ export function PrinterDialog({ open, onOpenChange, printer, restaurantName, onS
   const connectionInfo = useMemo(() => CONNECTIONS.find((c) => c.id === form.connection), [form.connection]);
   const protocolInfo = useMemo(() => PROTOCOLS.find((p) => p.id === form.protocol), [form.protocol]);
 
+  // Avviso di incoerenza modello/protocollo: è la causa più frequente della
+  // stampante collegata che però non stampa nulla.
+  const mismatch = useMemo(
+    () => protocolMismatch(form.protocol, form.model, form.manufacturer),
+    [form.protocol, form.model, form.manufacturer]
+  );
+
+  const currentPresetId = useMemo(
+    () =>
+      PRINTER_MODELS.find((m) => m.protocol === form.protocol && (!m.connection || m.connection === form.connection))?.id ??
+      PRINTER_MODELS.find((m) => m.protocol === form.protocol)?.id ??
+      '',
+    [form.protocol, form.connection]
+  );
+
+  const applyPreset = (id: string) => {
+    const preset = modelPresetById(id);
+    if (!preset) return;
+    setForm((prev) => ({
+      ...prev,
+      protocol: preset.protocol,
+      connection: preset.connection ?? prev.connection,
+    }));
+    toast.success('Preset applicato', { description: preset.note });
+  };
+
   const set = (patch: Partial<PrinterUpsertPayload>) => setForm((prev) => ({ ...prev, ...patch }));
   const setAddress = (patch: Record<string, unknown>) =>
     setForm((prev) => ({ ...prev, address: { ...prev.address, ...patch } }));
@@ -102,7 +132,21 @@ export function PrinterDialog({ open, onOpenChange, printer, restaurantName, onS
         address: { ...form.address, ...device.address },
         target: typeof device.address.target === 'string' ? device.address.target : form.target,
       });
-      toast.success('Stampante trovata', { description: device.name });
+      // Riconoscimento automatico della famiglia: imposta il protocollo corretto,
+      // evitando la stampante "collegata ma muta" per linguaggio sbagliato.
+      const suggested = suggestModelByName(device.name) ?? suggestModelByName(device.model);
+      if (suggested) {
+        setForm((prev) => ({
+          ...prev,
+          protocol: suggested.protocol,
+          connection: suggested.connection ?? prev.connection,
+        }));
+        toast.success('Stampante trovata', {
+          description: `${device.name} · protocollo impostato su ${suggested.protocol.toUpperCase()}`,
+        });
+      } else {
+        toast.success('Stampante trovata', { description: device.name });
+      }
     } catch (e) {
       setSearchError(e instanceof Error ? e.message : 'Ricerca non riuscita.');
     } finally {
@@ -157,6 +201,31 @@ export function PrinterDialog({ open, onOpenChange, printer, restaurantName, onS
           </div>
 
           <Separator />
+
+          {/* Preset modello: imposta il linguaggio corretto per la famiglia */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label className="field-label">Famiglia / modello (preset)</Label>
+              <Select value={currentPresetId} onValueChange={applyPreset}>
+                <SelectTrigger>
+                  <SelectValue placeholder="Scegli la famiglia della stampante…" />
+                </SelectTrigger>
+                <SelectContent>
+                  {PRINTER_MODELS.map((m) => (
+                    <SelectItem key={m.id} value={m.id}>
+                      {m.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="flex items-end">
+              <p className="text-xs text-muted-foreground">
+                Il preset imposta il linguaggio di comando corretto. Scegliere la famiglia «Etichette 4×6» evita di inviare
+                ESC/POS a una stampante che comprende solo TSPL.
+              </p>
+            </div>
+          </div>
 
           {/* Connessione */}
           <div className="grid gap-3 sm:grid-cols-2">
@@ -217,6 +286,17 @@ export function PrinterDialog({ open, onOpenChange, printer, restaurantName, onS
                 {support === 'unsupported' && 'Non supportato dal browser su questo dispositivo: usa il Print Agent.'}
                 {' '}
                 {connectionInfo.hint}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {mismatch && (
+            <Alert className="border-warning/40 bg-warning/10">
+              <AlertTriangle className="h-4 w-4 text-warning" />
+              <AlertDescription className="text-xs">
+                Il modello riconosciuto «{mismatch.label}» non usa {form.protocol.toUpperCase()}. {mismatch.note} Imposta il
+                protocollo <strong>{mismatch.protocol.toUpperCase()}</strong> (o scegli il preset corretto): con il linguaggio
+                sbagliato la stampante resta muta anche se risulta collegata.
               </AlertDescription>
             </Alert>
           )}

@@ -11,7 +11,7 @@ import { activePrinting } from '@/lib/api';
 import { getDriver } from '../drivers';
 import { canvasToRaster } from '../core/raster';
 import { buildLabelDocument, renderDocumentToCanvas } from '../core/labelRenderer';
-import { resolveFormat, type RasterImage } from '../core/types';
+import { resolveFormat, type LabelDocument, type RasterImage } from '../core/types';
 import type { PrintTransport } from '../transports';
 import { printerRegistry } from './printerRegistry';
 
@@ -55,6 +55,33 @@ export async function renderLabelRaster(
   return canvasToRaster(canvas);
 }
 
+/** Replica i byte di UNA etichetta per il numero di copie richiesto. */
+function replicateLabel(single: Uint8Array, copies: number): Uint8Array {
+  const n = Math.min(Math.max(Math.round(copies), 1), 99);
+  if (n === 1) return single;
+  const out = new Uint8Array(single.length * n);
+  for (let i = 0; i < n; i++) out.set(single, i * single.length);
+  return out;
+}
+
+/**
+ * Costruisce i byte del lavoro a partire da un documento etichetta già pronto.
+ * È il punto d'ingresso usato anche dalle stampe di prova "grezze" (testo,
+ * codice a barre, QR): condividono così lo stesso percorso documento → raster →
+ * linguaggio della stampante dell'etichetta normale.
+ */
+export async function buildDocumentBytes(
+  printer: PrinterConfig,
+  doc: LabelDocument,
+  copies: number
+): Promise<Uint8Array> {
+  const format = resolveFormat(printer.labelFormat);
+  const canvas = await renderDocumentToCanvas(doc);
+  const raster = canvasToRaster(canvas);
+  const driver = getDriver(printer.protocol);
+  return replicateLabel(driver.build(raster, format), copies);
+}
+
 /** Costruisce i byte completi del lavoro (una o più copie). */
 export async function buildJobBytes(
   printer: PrinterConfig,
@@ -62,14 +89,57 @@ export async function buildJobBytes(
   copies: number
 ): Promise<Uint8Array> {
   const format = resolveFormat(printer.labelFormat);
-  const raster = await renderLabelRaster(payload, printer);
-  const driver = getDriver(printer.protocol);
-  const single = driver.build(raster, format);
-  const n = Math.min(Math.max(Math.round(copies), 1), 99);
-  if (n === 1) return single;
-  const out = new Uint8Array(single.length * n);
-  for (let i = 0; i < n; i++) out.set(single, i * single.length);
-  return out;
+  return buildDocumentBytes(printer, buildLabelDocument(payload, format), copies);
+}
+
+/** Esito dell'invio dei byte su un canale, senza registrazione nello storico. */
+export interface SendResult {
+  ok: boolean;
+  status: PrintJobStatus;
+  /** true solo se la stampante ha confermato di aver ricevuto il lavoro. */
+  confirmed: boolean;
+  /** true quando il canale non consente di verificare la stampa fisica. */
+  hardwareUnverifiable: boolean;
+  error?: string;
+}
+
+/**
+ * Apre il canale della stampante e invia i byte.
+ * Non registra il lavoro nello storico: è il mattone condiviso fra la stampa
+ * normale e le stampe di prova. `confirmed` resta false per i canali che non
+ * espongono lo stato (BLE): in quel caso la stampa fisica NON è verificabile.
+ */
+export async function sendBytes(printer: PrinterConfig, bytes: Uint8Array): Promise<SendResult> {
+  let transport: PrintTransport;
+  try {
+    transport = await printerRegistry.acquire(printer);
+    await transport.write(bytes);
+  } catch (e) {
+    return {
+      ok: false,
+      status: 'failed',
+      confirmed: false,
+      hardwareUnverifiable: true,
+      error: e instanceof Error ? e.message : 'Invio alla stampante non riuscito.',
+    };
+  }
+
+  const canRead = transport.capabilities.canReadStatus && typeof transport.readStatus === 'function';
+  let confirmed = false;
+  let status: PrintJobStatus = 'sent';
+  if (canRead && transport.readStatus) {
+    try {
+      const st = await transport.readStatus();
+      if (st?.ready) {
+        confirmed = true;
+        status = 'confirmed';
+      }
+    } catch {
+      /* lettura stato non disponibile: resta "inviato" */
+    }
+  }
+
+  return { ok: true, status, confirmed, hardwareUnverifiable: !canRead };
 }
 
 /**
@@ -150,41 +220,16 @@ export async function printLabel(req: PrintRequest): Promise<PrintResult> {
     return { ok: true, jobId, status: 'queued', confirmed: false };
   }
 
-  // 2. Apri il canale e invia.
-  let transport: PrintTransport;
-  try {
-    transport = await printerRegistry.acquire(printer);
-    await transport.write(bytes);
-  } catch (e) {
-    return fail(e instanceof Error ? e.message : 'Stampa non riuscita.');
-  }
-
-  // 3. Conferma: solo se il protocollo/trasporto sa leggere lo stato.
-  let confirmed = false;
-  let status: PrintJobStatus = 'sent';
-  if (transport.capabilities.canReadStatus && transport.readStatus) {
-    try {
-      const st = await transport.readStatus();
-      if (st) {
-        confirmed = st.ready;
-        status = st.ready ? 'confirmed' : 'sent';
-        if (!st.ready && st.detail) {
-          // Il canale è aperto ma la stampante segnala un problema: non è un errore
-          // definitivo, ma non la consideriamo confermata.
-          status = 'sent';
-          confirmed = false;
-        }
-      }
-    } catch {
-      /* lettura stato non disponibile: resta "inviato" */
-    }
-  }
+  // 2. Apri il canale e invia (condiviso con le stampe di prova). La conferma
+  //    resta possibile solo se il protocollo/trasporto sa leggere lo stato.
+  const sent = await sendBytes(printer, bytes);
+  if (!sent.ok) return fail(sent.error ?? 'Stampa non riuscita.');
 
   if (jobId) {
-    await activePrinting.updateJob({ id: jobId, status }).catch(() => undefined);
+    await activePrinting.updateJob({ id: jobId, status: sent.status }).catch(() => undefined);
   }
 
-  return { ok: true, jobId, status, confirmed };
+  return { ok: true, jobId, status: sent.status, confirmed: sent.confirmed };
 }
 
 /** Etichetta di prova con dati campione, per la verifica dalla sezione Stampanti. */

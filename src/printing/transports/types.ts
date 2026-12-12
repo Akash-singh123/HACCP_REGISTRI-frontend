@@ -48,6 +48,32 @@ export interface TransportStatus {
 }
 
 /**
+ * Fotografia tecnica del canale, usata dalla sezione Diagnostica.
+ *
+ * Distingue in modo esplicito ciò che è realmente verificabile dal dispositivo
+ * (dispositivo scelto, canale aperto, servizio/caratteristica risolti) da ciò
+ * che NON lo è (che la stampa sia fisicamente avvenuta). Serve a non mostrare
+ * mai "pronta" una stampante di cui non si conosce lo stato reale.
+ */
+export interface TransportInspection {
+  /** true se un dispositivo è stato individuato e memorizzato. */
+  deviceFound: boolean;
+  /** Etichetta leggibile del dispositivo (nome o indirizzo). */
+  deviceLabel?: string;
+  /** true se il canale di scrittura è risolto e utilizzabile. */
+  channelOpen: boolean;
+  serviceUuid?: string | null;
+  characteristicUuid?: string | null;
+  /** true se il canale di scrittura appartiene a un profilo stampante riconosciuto. */
+  knownProfile?: boolean;
+  /** true se la stampante accetta scritture senza risposta. */
+  writeWithoutResponse?: boolean;
+  chunkSize?: number;
+  /** Nota tecnica libera. */
+  note?: string;
+}
+
+/**
  * Interfaccia comune a tutti i trasporti.
  * `write` deve risolvere SOLO quando i byte sono stati consegnati al canale;
  * la conferma effettiva di stampa è responsabilità del servizio (via `readStatus`).
@@ -70,6 +96,8 @@ export interface PrintTransport {
   readStatus?(): Promise<TransportStatus | null>;
   /** Cerca una stampante (solo se `capabilities.canDiscover`). */
   discover?(): Promise<DiscoveredDevice | null>;
+  /** Dettagli tecnici del canale per la diagnostica (facoltativo). */
+  inspect?(): TransportInspection;
 }
 
 /** Errore di trasporto con messaggio in italiano e codice stabile. */

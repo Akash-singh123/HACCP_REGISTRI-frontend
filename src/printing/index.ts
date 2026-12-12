@@ -24,8 +24,25 @@ export {
   buildJobBytes,
   renderLabelRaster,
   newIdempotencyKey,
+  buildDocumentBytes,
+  sendBytes,
 } from './service/printService';
-export type { PrintRequest, PrintResult } from './service/printService';
+export type { PrintRequest, PrintResult, SendResult } from './service/printService';
+
+export { runDiagnostics } from './service/diagnostics';
+export type {
+  DiagnosticReport,
+  DiagnosticStatus,
+  DiagnosticTestResult,
+} from './service/diagnostics';
+
+export { TEST_PATTERNS, runTestPattern, probeProtocols, patternDocument } from './service/testPatterns';
+export type {
+  TestPatternId,
+  PrintTestPattern,
+  TestPrintOutcome,
+  ProtocolProbeOutcome,
+} from './service/testPatterns';
 
 export { printQueue } from './service/jobQueue';
 export type { QueuedJob, QueueSnapshot } from './service/jobQueue';
