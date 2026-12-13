@@ -335,7 +335,13 @@ export default function IncomingFoods({
       resetForm();
     } catch (e) {
       console.error(e);
-      toast.error('Errore durante il salvataggio dell\'alimento');
+      // Mostra il dettaglio reale (codice + messaggio del backend): senza di
+      // esso un rifiuto del server è indistinguibile da un errore di rete.
+      const err = e as { message?: string; code?: string; status?: number };
+      const detail = [err?.code, err?.message].filter(Boolean).join(' · ');
+      toast.error('Errore durante il salvataggio dell\'alimento', {
+        description: detail || undefined,
+      });
     }
   };
 
@@ -391,7 +397,9 @@ export default function IncomingFoods({
           if (editId === it.id && stato !== 'active') resetForm();
         } catch (e) {
           console.error(e);
-          toast.error('Errore durante l\'aggiornamento dello stato');
+          const err = e as { message?: string; code?: string };
+          const detail = [err?.code, err?.message].filter(Boolean).join(' · ');
+          toast.error('Errore durante l\'aggiornamento dello stato', { description: detail || undefined });
         }
       },
     });
@@ -413,7 +421,9 @@ export default function IncomingFoods({
       toast.success(residua > 0 ? 'Consumo registrato' : 'Consumo registrato: scorta esaurita');
     } catch (e) {
       console.error(e);
-      toast.error('Errore nel salvataggio del consumo');
+      const err = e as { message?: string; code?: string };
+      const detail = [err?.code, err?.message].filter(Boolean).join(' · ');
+      toast.error('Errore nel salvataggio del consumo', { description: detail || undefined });
       throw e;
     }
   };
