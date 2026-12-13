@@ -21,6 +21,16 @@ export const PUBLIC_PLANS = {
  * in attesa di una risposta da un host inesistente.
  */
 export async function mockBackend(page: Page): Promise<void> {
+  // Pre-registra una scelta cookie ("solo necessari") prima del primo script
+  // della pagina: il banner di consenso è un overlay modale che, se mostrato,
+  // intercetta i click sugli elementi sottostanti e fa scadere i test.
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'alimex-consent-v1',
+      JSON.stringify({ version: 1, analytics: false, marketing: false, decidedAt: Date.now() })
+    );
+  });
+
   await page.route('**/functions/v1/**', async (route) => {
     let action: string | undefined;
     try {
