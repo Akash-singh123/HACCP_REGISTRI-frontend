@@ -25,6 +25,12 @@ const Prezzi = lazy(() => import('./pages/Prezzi'));
 const AdminClienti = lazy(() => import('./pages/AdminClienti'));
 const AdminOsservabilita = lazy(() => import('./pages/AdminOsservabilita'));
 const LicenseBlocked = lazy(() => import('./components/LicenseBlocked'));
+const PrivacyPolicy = lazy(() => import('./pages/PrivacyPolicy'));
+const CookiePolicy = lazy(() => import('./pages/CookiePolicy'));
+const TerminiServizio = lazy(() => import('./pages/TerminiServizio'));
+const InformazioniLegali = lazy(() => import('./pages/InformazioniLegali'));
+const CookieConsent = lazy(() => import('./components/CookieConsent'));
+const ConsentReceipt = lazy(() => import('./components/ConsentReceipt'));
 
 function FullScreenLoader() {
   return (
@@ -97,12 +103,22 @@ const App = () => (
               <Route path="/funzionalita" element={<Funzionalita />} />
               <Route path="/prezzi" element={<Prezzi />} />
               <Route path="/allergeni" element={<AllergeniPubblico />} />
+              <Route path="/privacy" element={<PrivacyPolicy />} />
+              <Route path="/cookie" element={<CookiePolicy />} />
+              <Route path="/termini" element={<TerminiServizio />} />
+              <Route path="/informazioni-legali" element={<InformazioniLegali />} />
               <Route path="/admin" element={<PlatformAdminOnly><AdminClienti /></PlatformAdminOnly>} />
               <Route path="/admin/osservabilita" element={<PlatformAdminOnly><AdminOsservabilita /></PlatformAdminOnly>} />
               <Route path="/" element={<HomeRoute />} />
               <Route path="/firma-osa" element={<Protected><LicenseGate><OsaSignature /></LicenseGate></Protected>} />
               <Route path="*" element={<NotFound />} />
             </Routes>
+            {/* Banner di consenso cookie: presente su tutto il sito pubblico e
+                nell'area autenticata, senza interferire con le route. */}
+            <CookieConsent />
+            {/* Ricevuta del consenso: registra lato server la prova della scelta
+                (accountability art. 7 GDPR) quando l'utente è autenticato. */}
+            <ConsentReceipt />
           </Suspense>
         </BrowserRouter>
       </TooltipProvider>

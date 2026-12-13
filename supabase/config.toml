@@ -47,5 +47,10 @@ verify_jwt = false
 [functions.telemetry]
 verify_jwt = true
 
+# Diritti degli interessati (GDPR): esportazione dei dati e cancellazione
+# dell'account. Richiede sempre un JWT utente valido.
+[functions.account]
+verify_jwt = true
+
 [storage]
 enabled = true

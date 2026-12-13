@@ -1408,6 +1408,20 @@ export const api = {
       call<{ url: string }>('billing', { action: 'portal.create' }, companyId),
   },
 
+  // Diritti degli interessati (GDPR): esportazione dei dati personali/aziendali
+  // e cancellazione dell'account. Verificati lato server (Edge Function `account`).
+  account: {
+    exportData: (companyId: string): Promise<Record<string, unknown>> =>
+      call<Record<string, unknown>>('account', { action: 'account.export' }, companyId),
+    deleteAccount: (companyId: string, confirm: string): Promise<{ ok: boolean; deleted_companies: number }> =>
+      call<{ ok: boolean; deleted_companies: number }>('account', { action: 'account.delete', confirm }, companyId),
+    recordConsent: (
+      companyId: string,
+      consent: { version: number; analytics: boolean; marketing: boolean; decided_at: number },
+    ): Promise<{ ok: boolean }> =>
+      call<{ ok: boolean }>('account', { action: 'consent.record', consent }, companyId),
+  },
+
   // Lettura assistita dell'etichetta tramite modello AI multimodale.
   // PRIVACY: l'immagine è usata solo in memoria per la singola analisi e non
   // viene mai salvata (nessun upload, nessuna scrittura su database).

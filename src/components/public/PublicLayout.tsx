@@ -4,6 +4,28 @@ import { ArrowRight, Sparkles } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { BRAND, TAGLINE } from '@/lib/publicContent';
+import { LEGAL_ENTITY, isMissing } from '@/lib/legalContent';
+
+/** Link alle pagine legali, mostrati nel piè di pagina del sito pubblico. */
+const LEGAL_NAV: { to: string; label: string }[] = [
+  { to: '/privacy', label: 'Privacy' },
+  { to: '/cookie', label: 'Cookie' },
+  { to: '/termini', label: 'Termini' },
+  { to: '/informazioni-legali', label: 'Informazioni legali' },
+];
+
+/**
+ * Riga di identificazione del titolare nel footer. Mostra solo i dati
+ * effettivamente compilati: nessun segnaposto viene pubblicato online.
+ */
+function CompanyIdentity() {
+  const parts: string[] = [];
+  if (!isMissing(LEGAL_ENTITY.ragioneSociale)) parts.push(LEGAL_ENTITY.ragioneSociale);
+  if (!isMissing(LEGAL_ENTITY.sedeLegale)) parts.push(LEGAL_ENTITY.sedeLegale);
+  if (!isMissing(LEGAL_ENTITY.partitaIva)) parts.push(`P. IVA ${LEGAL_ENTITY.partitaIva}`);
+  if (parts.length === 0) return null;
+  return <span className="mt-1 block">{parts.join(' · ')}</span>;
+}
 
 /** Voce della navigazione pubblica: url + etichetta + corrispondenza esatta. */
 const PUBLIC_NAV: { to: string; label: string; end?: boolean }[] = [
@@ -122,8 +144,17 @@ export function PublicFooter() {
         </nav>
       </div>
 
-      <p className="mx-auto mt-6 max-w-6xl px-4 text-center text-xs text-muted-foreground sm:text-left">
+      <nav className="mx-auto mt-6 flex w-full max-w-6xl flex-wrap items-center justify-center gap-x-5 gap-y-2 border-t border-border/50 px-4 pt-5 text-xs text-muted-foreground sm:justify-start">
+        {LEGAL_NAV.map((item) => (
+          <Link key={item.to} to={item.to} className="transition-colors hover:text-foreground">
+            {item.label}
+          </Link>
+        ))}
+      </nav>
+
+      <p className="mx-auto mt-4 max-w-6xl px-4 text-center text-xs text-muted-foreground sm:text-left">
         © {new Date().getFullYear()} {BRAND}. Pagamenti gestiti in modo sicuro tramite Stripe.
+        <CompanyIdentity />
       </p>
     </footer>
   );

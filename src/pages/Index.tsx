@@ -61,6 +61,7 @@ import { PushSettingsRow, PwaInstallBanner } from '@/components/Pwa';
 import { OfflineSyncBanner } from '@/components/OfflineSyncBanner';
 import { NotificationCenter } from '@/components/NotificationCenter';
 import { ExpiryRulesSettings } from '@/components/ExpiryRulesSettings';
+import PrivacyAccount from '@/components/PrivacyAccount';
 import { CategoryGrid } from '@/components/CategoryGrid';
 import { LocationSelect } from '@/components/LocationSelect';
 import { DashboardSidebar, type SidebarGroup } from '@/components/DashboardSidebar';
@@ -645,6 +646,9 @@ export default function HaccpDashboard() {
             onSaved={refreshCompany}
           />
         )}
+
+        {/* Privacy e dati: consenso cookie, esportazione e cancellazione account */}
+        {showSettings && <PrivacyAccount />}
 
         {/* Stato dei registri salvati offline (compare solo se c'è qualcosa da sincronizzare) */}
         <OfflineSyncBanner />

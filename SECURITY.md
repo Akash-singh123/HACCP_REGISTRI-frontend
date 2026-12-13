@@ -95,11 +95,21 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/allergen-table" `
 supabase login
 supabase link --project-ref <PROJECT_REF>
 supabase db push
-supabase functions deploy allergen-table generate-records-pdf haccp-data haccp-docs admin-clients telemetry
+supabase functions deploy allergen-table generate-records-pdf haccp-data haccp-docs admin-clients team pest-control push telemetry account
 ```
 
 Le Edge Functions ricevono automaticamente `SUPABASE_URL`, `SUPABASE_ANON_KEY` e
-`SUPABASE_SERVICE_ROLE_KEY`; non serve configurare altri segreti.
+`SUPABASE_SERVICE_ROLE_KEY`; non serve configurare altri segreti per il funzionamento di base.
+
+### Segreti consigliati in produzione
+
+| Secret | Obbligatorio | Effetto |
+|---|---|---|
+| `ALLOWED_ORIGINS` | **Consigliato** | Lista separata da virgole delle origini web autorizzate (es. `https://app.alimexapp.it,https://alimexapp.it`). Se impostato, `assertAllowedOrigin` rifiuta (`403 origin_forbidden`) le richieste provenienti da altre origini: impedisce l'uso del backend da siti clonati. **Se non impostato, il controllo è disattivato** — va configurato prima della messa in produzione. |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Per i pagamenti | Abilitano checkout/portale e la sincronizzazione licenze. |
+| `OPENAI_API_KEY` oppure `GEMINI_API_KEY` | Opzionale | Abilitano la lettura etichette via AI (invio dell'immagine al fornitore AI). Senza chiave resta disponibile l'OCR locale sul dispositivo. |
+
+Impostazione: `supabase secrets set ALLOWED_ORIGINS="https://...","..."`.
 
 ### Multi-tenancy e provisioning clienti
 

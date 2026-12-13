@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import './fonts.css';
 import './index.css';
 import ErrorBoundary from '@/components/ErrorBoundary';
 import { installAppGuard } from '@/lib/appGuard';
