@@ -31,7 +31,9 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Node 22: jsdom 31 -> undici 8 richiede lo zstd di zlib
+          # (disponibile da Node 22.15), assente su Node 20.
+          node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
@@ -73,7 +75,9 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Node 22: jsdom 31 -> undici 8 richiede lo zstd di zlib
+          # (disponibile da Node 22.15), assente su Node 20.
+          node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 

@@ -24,7 +24,8 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Node 22: allineato alla CI principale e al requisito di jsdom 31.
+          node-version: 22
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
 
