@@ -15,6 +15,8 @@ import {
   printerFamilyFor,
 } from '@/printing/transports/webbluetooth';
 import { modelPresetById, protocolMismatch, suggestModelByName } from '@/printing/core/profiles';
+import { tsplDriver } from '@/printing/drivers/tspl';
+import type { RasterImage, ResolvedLabelFormat } from '@/printing/core/types';
 
 const PROFILE_420B = BLE_PRINTER_PROFILES[0];
 
@@ -114,5 +116,58 @@ describe('protocolMismatch - incoerenza modello/protocollo', () => {
 
   it('suggerisce ESC/POS per una termica scontrini', () => {
     expect(modelPresetById(suggestModelByName('Xprinter XP-58')?.id ?? '')?.protocol).toBe('escpos');
+  });
+});
+
+describe('tsplDriver - BITMAP binario e polarità invertita', () => {
+  const format: ResolvedLabelFormat = {
+    widthMm: 50,
+    heightMm: 25,
+    dpi: 203,
+    marginMm: 1.5,
+    fontScale: 1,
+    copies: 1,
+    orientation: 'portrait',
+    showQr: false,
+    showBarcode: false,
+    barcodeFormat: 'CODE128',
+    showRestaurant: false,
+  };
+
+  it('invia i dati BITMAP come byte binari grezzi (non esadecimale)', () => {
+    // 8 dot di larghezza = 1 byte per riga; 2 righe. 1 = nero nella convenzione condivisa.
+    const image: RasterImage = {
+      widthDots: 8,
+      heightDots: 2,
+      rowBytes: 1,
+      data: new Uint8Array([0x81, 0x00]),
+    };
+    const bytes = tsplDriver.build(image, format);
+    const text = new TextDecoder('latin1').decode(bytes);
+    const marker = 'BITMAP 0,0,1,2,0,';
+    const at = text.indexOf(marker);
+    expect(at).toBeGreaterThanOrEqual(0);
+
+    // Subito dopo l'intestazione devono esserci i 2 byte del raster, non del testo esadecimale.
+    const dataStart = at + marker.length;
+    expect(bytes[dataStart]).toBe(0x81 ^ 0xff); // 0x7E: bit invertito
+    expect(bytes[dataStart + 1]).toBe(0x00 ^ 0xff); // 0xFF: bianco diventa 1
+    // Se fosse esadecimale, dopo l'intestazione troveremmo '8' (0x38) e '1' (0x31).
+    expect(bytes[dataStart]).not.toBe(0x38);
+    // Il comando si chiude regolarmente con la stampa.
+    expect(text).toContain('PRINT 1,1');
+  });
+
+  it('dichiara la larghezza in BYTE e non in dot', () => {
+    // 400 dot di larghezza = 50 byte per riga: il parametro deve essere 50, non 400.
+    const image: RasterImage = { widthDots: 400, heightDots: 2, rowBytes: 50, data: new Uint8Array(100) };
+    const text = new TextDecoder('latin1').decode(tsplDriver.build(image, format));
+    expect(text).toContain('BITMAP 0,0,50,2,0,');
+  });
+
+  it('usa il formato etichetta 50 × 25 mm nel comando SIZE', () => {
+    const image: RasterImage = { widthDots: 8, heightDots: 1, rowBytes: 1, data: new Uint8Array([0x00]) };
+    const text = new TextDecoder('latin1').decode(tsplDriver.build(image, format));
+    expect(text).toContain('SIZE 50 mm,25 mm');
   });
 });

@@ -13,6 +13,7 @@ export interface LabelFormatPreset {
 /** Formati più diffusi per le etichette di conservazione alimentare. */
 export const LABEL_PRESETS: LabelFormatPreset[] = [
   { id: '30x20', label: '30 × 20 mm', widthMm: 30, heightMm: 20 },
+  { id: '50x25', label: '50 × 25 mm', widthMm: 50, heightMm: 25 },
   { id: '40x30', label: '40 × 30 mm', widthMm: 40, heightMm: 30 },
   { id: '50x30', label: '50 × 30 mm', widthMm: 50, heightMm: 30 },
   { id: '60x40', label: '60 × 40 mm', widthMm: 60, heightMm: 40 },
@@ -162,7 +163,7 @@ export function protocolMismatch(
 export function defaultFormat(): LabelFormatConfig {
   return {
     widthMm: 50,
-    heightMm: 30,
+    heightMm: 25,
     dpi: 203,
     marginMm: 1.5,
     fontScale: 1,

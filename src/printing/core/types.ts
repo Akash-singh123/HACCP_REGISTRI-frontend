@@ -76,7 +76,7 @@ export function resolveFormat(cfg?: Partial<LabelFormatConfig> | null): Resolved
   };
   return {
     widthMm: num(cfg?.widthMm, 50),
-    heightMm: num(cfg?.heightMm, 30),
+    heightMm: num(cfg?.heightMm, 25),
     dpi: num(cfg?.dpi, 203),
     marginMm: Number.isFinite(Number(cfg?.marginMm)) ? Number(cfg?.marginMm) : 1.5,
     fontScale: num(cfg?.fontScale, 1),

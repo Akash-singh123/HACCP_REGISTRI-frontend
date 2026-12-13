@@ -12,9 +12,14 @@ interface Entry {
   signature: string;
 }
 
-/** Impronta della configurazione: se cambia, la connessione va rifatta. */
+/**
+ * Impronta della configurazione del CANALE: se cambia, la connessione va rifatta.
+ * Il protocollo è volutamente escluso: definisce solo come si costruiscono i
+ * byte, non il canale fisico. Cambiare linguaggio (es. da ESC/POS a TSPL) non
+ * deve far cadere la connessione.
+ */
 function signature(p: PrinterConfig): string {
-  return JSON.stringify([p.connection, p.protocol, p.address, p.target]);
+  return JSON.stringify([p.connection, p.address, p.target]);
 }
 
 class PrinterRegistry {

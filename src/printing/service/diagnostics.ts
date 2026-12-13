@@ -7,7 +7,7 @@
 // l'esito dell'invio viene dichiarato come "inviato", MAI come "stampato".
 // Nessun test simula un risultato positivo.
 
-import type { PrinterConfig } from '@/lib/api';
+import type { PrinterConfig, PrintProtocol } from '@/lib/api';
 import { protocolMismatch } from '../core/profiles';
 import { resolveFormat } from '../core/types';
 import { printerRegistry } from './printerRegistry';
@@ -29,6 +29,8 @@ export interface DiagnosticTestResult {
   error?: string;
   /** Possibile soluzione, quando il test fallisce. */
   solution?: string;
+  /** Correzione applicabile con un clic (es. cambio protocollo). */
+  fix?: { protocol: PrintProtocol; label: string };
 }
 
 /** Report completo della diagnostica, pronto da mostrare e salvare. */
@@ -218,6 +220,7 @@ export async function runDiagnostics(printer: PrinterConfig, restaurantName?: st
       description: `Il modello riconosciuto («${mismatch.label}») non usa il linguaggio configurato (${printer.protocol.toUpperCase()}). Con il protocollo sbagliato la stampante resta muta.`,
       error: `Protocollo ${printer.protocol.toUpperCase()} incompatibile con il modello.`,
       solution: `Imposta il protocollo «${mismatch.protocol.toUpperCase()}» nella configurazione della stampante.`,
+      fix: { protocol: mismatch.protocol, label: mismatch.protocol.toUpperCase() },
     });
   } else if (familySuggestsTspl(familyNote) && printer.protocol !== 'tspl') {
     add({
@@ -227,6 +230,7 @@ export async function runDiagnostics(printer: PrinterConfig, restaurantName?: st
       description: `La famiglia di stampanti rilevata (${familyNote}) parla TSPL e NON emula ESC/POS: con il protocollo ${printer.protocol.toUpperCase()} la stampa non parte.`,
       error: 'Protocollo incompatibile con la famiglia rilevata.',
       solution: 'Imposta il protocollo «TSPL / TSPL2» nella configurazione della stampante.',
+      fix: { protocol: 'tspl', label: 'TSPL' },
     });
   } else {
     add({

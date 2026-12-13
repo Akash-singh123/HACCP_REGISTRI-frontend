@@ -3,13 +3,14 @@
 // stampante predefinita per dispositivo, coda di stampa e storico dei lavori.
 
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import type { PrintAgent, PrintJob, PrinterConfig, PrinterUpsertPayload } from '@/lib/api';
+import type { PrintAgent, PrintJob, PrinterConfig, PrinterUpsertPayload, PrintProtocol } from '@/lib/api';
 import { activePrinting } from '@/lib/api';
 import { useAuth } from '@/hooks/useAuth';
 import {
   CONNECTIONS,
   PROTOCOLS,
   connectionSupport,
+  defaultFormat,
   printerRegistry,
   printQueue,
   testPrint,
@@ -168,6 +169,32 @@ export default function PrinterManager() {
     if (payload.isDefault) await setDefault(saved.id);
     toast.success(editing ? 'Stampante aggiornata' : 'Stampante aggiunta');
     setEditing(null);
+  };
+
+  /**
+   * Applica il protocollo suggerito dalla diagnostica salvando la stampante.
+   * Il canale BLE resta aperto (il protocollo non fa parte della sua impronta),
+   * quindi la verifica successiva non richiede un nuovo collegamento.
+   */
+  const handleFixProtocol = async (p: PrinterConfig, protocol: PrintProtocol): Promise<PrinterConfig> => {
+    const saved = await upsert({
+      id: p.id,
+      name: p.name,
+      manufacturer: p.manufacturer,
+      model: p.model,
+      connection: p.connection,
+      protocol,
+      driver: p.driver,
+      address: p.address ?? {},
+      target: p.target,
+      labelFormat: { ...defaultFormat(), ...p.labelFormat },
+      isDefault: p.isDefault,
+    });
+    setDiagPrinter(saved);
+    toast.success(`Protocollo impostato su ${protocol.toUpperCase()}`, {
+      description: 'Ripeti la diagnostica per confermare la correzione.',
+    });
+    return saved;
   };
 
   const handleTest = async (p: PrinterConfig) => {
@@ -587,6 +614,7 @@ export default function PrinterManager() {
         }}
         printer={diagPrinter}
         restaurantName={company?.name}
+        onFixProtocol={handleFixProtocol}
       />
 
       {confirmDialog}

@@ -24,6 +24,7 @@ import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { cn } from '@/lib/utils';
+import { toast } from 'sonner';
 import {
   Activity,
   AlertTriangle,
@@ -38,6 +39,7 @@ import {
   QrCode,
   ScanLine,
   Tag,
+  Wand2,
   XCircle,
 } from 'lucide-react';
 
@@ -46,6 +48,8 @@ interface Props {
   onOpenChange: (open: boolean) => void;
   printer: PrinterConfig | null;
   restaurantName?: string;
+  /** Applica un protocollo alla stampante e restituisce la configurazione aggiornata. */
+  onFixProtocol?: (printer: PrinterConfig, protocol: PrintProtocol) => Promise<PrinterConfig>;
 }
 
 /** Protocolli provati dalla ricerca del linguaggio compreso. */
@@ -65,9 +69,10 @@ const PATTERN_ICON: Record<TestPatternId, ReactNode> = {
   template: <ScanLine className="h-4 w-4" />,
 };
 
-export function DiagnosticsDialog({ open, onOpenChange, printer, restaurantName }: Props) {
+export function DiagnosticsDialog({ open, onOpenChange, printer, restaurantName, onFixProtocol }: Props) {
   const [report, setReport] = useState<DiagnosticReport | null>(null);
   const [diagRunning, setDiagRunning] = useState(false);
+  const [fixing, setFixing] = useState(false);
 
   const [testingId, setTestingId] = useState<TestPatternId | null>(null);
   const [testResults, setTestResults] = useState<Partial<Record<TestPatternId, TestPrintOutcome>>>({});
@@ -92,6 +97,21 @@ export function DiagnosticsDialog({ open, onOpenChange, printer, restaurantName 
       setReport(await runDiagnostics(printer, restaurantName));
     } finally {
       setDiagRunning(false);
+    }
+  };
+
+  // Applica il protocollo suggerito e ripete subito la diagnostica, così la
+  // correzione viene confermata da un nuovo test invece che solo descritta.
+  const handleFix = async (protocol: PrintProtocol) => {
+    if (!printer || !onFixProtocol) return;
+    setFixing(true);
+    try {
+      const updated = await onFixProtocol(printer, protocol);
+      setReport(await runDiagnostics(updated, restaurantName));
+    } catch (e) {
+      toast.error('Correzione non riuscita', { description: e instanceof Error ? e.message : undefined });
+    } finally {
+      setFixing(false);
     }
   };
 
@@ -143,7 +163,9 @@ export function DiagnosticsDialog({ open, onOpenChange, printer, restaurantName 
                 </Button>
               </div>
 
-              {report && <DiagnosticReportView report={report} />}
+              {report && (
+                <DiagnosticReportView report={report} onFix={onFixProtocol ? handleFix : undefined} fixing={fixing} />
+              )}
             </div>
 
             <Separator />
@@ -267,7 +289,15 @@ export function DiagnosticsDialog({ open, onOpenChange, printer, restaurantName 
   );
 }
 
-function DiagnosticReportView({ report }: { report: DiagnosticReport }) {
+function DiagnosticReportView({
+  report,
+  onFix,
+  fixing,
+}: {
+  report: DiagnosticReport;
+  onFix?: (protocol: PrintProtocol) => void;
+  fixing?: boolean;
+}) {
   const { summary } = report;
   return (
     <div className="space-y-3">
@@ -321,6 +351,12 @@ function DiagnosticReportView({ report }: { report: DiagnosticReport }) {
                 <p className="mt-1 text-xs text-info">
                   <span className="font-medium">Possibile soluzione:</span> {t.solution}
                 </p>
+              )}
+              {t.fix && onFix && (
+                <Button size="sm" className="mt-2" onClick={() => onFix(t.fix!.protocol)} disabled={fixing}>
+                  {fixing ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
+                  Applica {t.fix.label} e riprova
+                </Button>
               )}
             </div>
           );
