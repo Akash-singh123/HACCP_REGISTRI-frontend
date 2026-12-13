@@ -31,6 +31,7 @@ const TerminiServizio = lazy(() => import('./pages/TerminiServizio'));
 const InformazioniLegali = lazy(() => import('./pages/InformazioniLegali'));
 const CookieConsent = lazy(() => import('./components/CookieConsent'));
 const ConsentReceipt = lazy(() => import('./components/ConsentReceipt'));
+const MfaChallenge = lazy(() => import('./components/MfaChallenge'));
 
 function FullScreenLoader() {
   return (
@@ -41,9 +42,13 @@ function FullScreenLoader() {
 }
 
 function Protected({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const { user, loading, mfaRequired } = useAuth();
   if (loading) return <FullScreenLoader />;
-  return user ? <>{children}</> : <Navigate to="/login" replace />;
+  if (!user) return <Navigate to="/login" replace />;
+  // Sessione valida ma secondo fattore non ancora verificato: si chiede il codice
+  // prima di usare l'applicazione (il backend rifiuta comunque le API senza aal2).
+  if (mfaRequired) return <MfaChallenge />;
+  return <>{children}</>;
 }
 
 /**
@@ -60,8 +65,9 @@ function LicenseGate({ children }: { children: React.ReactNode }) {
 
 /** Riservato al gestore dell'applicazione. */
 function PlatformAdminOnly({ children }: { children: React.ReactNode }) {
-  const { isPlatformAdmin, loading } = useAuth();
+  const { isPlatformAdmin, loading, mfaRequired } = useAuth();
   if (loading) return <FullScreenLoader />;
+  if (mfaRequired) return <MfaChallenge />;
   return isPlatformAdmin ? <>{children}</> : <Navigate to="/" replace />;
 }
 
@@ -78,9 +84,10 @@ function DashboardHome() {
  * commerciale, mentre gli utenti autenticati entrano direttamente nel gestionale.
  */
 function HomeRoute() {
-  const { user, loading } = useAuth();
+  const { user, loading, mfaRequired } = useAuth();
   if (loading) return <FullScreenLoader />;
   if (!user) return <Homepage />;
+  if (mfaRequired) return <MfaChallenge />;
   return (
     <LicenseGate>
       <DashboardHome />

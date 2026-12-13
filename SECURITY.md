@@ -95,7 +95,7 @@ curl -i -X POST "$SUPABASE_URL/functions/v1/allergen-table" `
 supabase login
 supabase link --project-ref <PROJECT_REF>
 supabase db push
-supabase functions deploy allergen-table generate-records-pdf haccp-data haccp-docs admin-clients team pest-control push telemetry account
+supabase functions deploy allergen-table generate-records-pdf haccp-data haccp-docs admin-clients team pest-control push telemetry account printing label-ocr billing auth-login signup stripe-webhook alerts print-agent
 ```
 
 Le Edge Functions ricevono automaticamente `SUPABASE_URL`, `SUPABASE_ANON_KEY` e
@@ -133,4 +133,56 @@ Tutti i file (registri CSV/PDF, firma OSA, allegati) sono salvati nel bucket pri
 `haccp-docs`, sotto il percorso `<company_id>/<cartella>/<file>`. L'isolamento è garantito dalle
 policy RLS dello Storage tramite `path_company_id()`, oltre che dalle verifiche server-side in
 `haccp-docs`. Il client non vede mai credenziali di archiviazione: passa solo il proprio JWT.
+
+## Backup e conservazione (retention)
+
+I **backup** sono una configurazione della piattaforma Supabase (non del codice) e vanno attivati
+nel progetto `ijraijjhjgglprecdmft`:
+
+1. **Backup automatici giornalieri** — Supabase li esegue sui piani a pagamento; verificarne
+   l'attivazione e la finestra di ripristino in *Dashboard → Database → Backups*.
+2. **Point-in-Time Recovery (PITR)** — consigliato per i registri HACCP: abilita il ripristino a
+   un istante preciso (es. ultimi 7 giorni) in caso di errore umano o corruzione.
+3. **Storage** — il bucket `haccp-docs` è soggetto agli stessi backup del progetto; verificare la
+   copertura degli oggetti (i backup del database non includono di default i file Storage su tutti i piani).
+4. **Esportazione periodica** — per i registri HACCP valutare un export periodico (pg_dump / copia
+   su Storage di un altro progetto) come copia di sicurezza indipendente.
+
+La **conservazione** dei dati deve rispettare il principio di limitazione (art. 5 GDPR) **senza**
+violare gli obblighi di tenuta dei registri alimentari. Categorie:
+
+| Categoria | Tabella/e | Conservazione | Note |
+|---|---|---|---|
+| Errori tecnici | `error_reports` | **90 giorni** (attivo: `prune_error_reports(90)` + `pg_cron`) | Solo diagnosi, nessun dato personale |
+| Storico notifiche/stampe | `alert_dispatch_log`, `alert_reads`, `print_jobs` | **365 giorni** (attivo: `prune_logs(365)` + `pg_cron`, migrazione 035) | Dati operativi, non HACCP; la coda di stampa non ancora inviata non viene mai rimossa |
+| Sicurezza | `audit_log` | da definire (proposta: ≥ 24 mesi) | Non cancellare con l'utente/azienda (nessuna FK) |
+| Consenso | `consent_records` | finché necessario a provare il consenso | Prova art. 7; cancellata con l'account |
+| Registri HACCP | `haccp_records` e tabelle di dominio | **da definire con consulente/HACCP** | Obblighi di tenuta: non introdurre pruning arbitrario |
+| Documenti | bucket `haccp-docs` | **da definire con consulente/HACCP** | Allega eventuale copia dell'export |
+
+> I periodi "da definire" sono **decisioni di policy**: non sono stati impostati automaticamente per
+> non introdurre cancellazioni arbitrarie. Una volta decisi, si implementano come
+> `prune_*` + job `pg_cron` sul modello di `prune_error_reports` (migrazione 021).
+
+## Autenticazione a più fattori (MFA)
+
+Il secondo fattore **TOTP** (app autenticatrice) è **implementato** ed è previsto, come minimo, per
+gli **account amministratore** (owner/admin, platform admin).
+
+- **Abilitazione lato progetto** — *Dashboard → Authentication → MFA*: attivare TOTP. È un
+  prerequisito di piattaforma: senza il provider abilitato le API MFA non funzionano.
+- **Iscrizione lato client** — card «Sicurezza dell'account» nell'area *Privacy e dati*
+  ([MfaSettings.tsx](file:///c:/Users/akash/Desktop/APP/app/shadcn-ui/src/components/MfaSettings.tsx)),
+  visibile a owner/admin/platform admin: iscrizione (QR + chiave manuale), verifica del codice,
+  disattivazione.
+- **Verifica all'accesso** — se un utente con fattore TOTP attivo accede con la sola password, la
+  sessione è `aal1` e l'app mostra la schermata di verifica
+  ([MfaChallenge.tsx](file:///c:/Users/akash/Desktop/APP/app/shadcn-ui/src/components/MfaChallenge.tsx)),
+  montata nel routing prima delle aree protette.
+- **Enforcement server-side (Zero Trust)** — in
+  [_shared/guard.ts](file:///c:/Users/akash/Desktop/APP/app/shadcn-ui/supabase/functions/_shared/guard.ts)
+  i ruoli `owner`/`admin` che hanno un fattore TOTP verificato devono presentare un JWT `aal2`:
+  in caso contrario il backend risponde `401 mfa_required`. La verifica avviene **sempre** lato
+  server, quindi non è aggirabile chiamando l'API con la sola password. Per chi non ha attivato la
+  MFA il comportamento resta invariato (nessun blocco).
 

@@ -48,6 +48,20 @@ export class HttpError extends Error {
   }
 }
 
+/**
+ * Legge il livello di garanzia dell'autenticazione (`aal`) dal token JWT.
+ * Non serve verificare la firma: il token è già stato validato dall'Auth.
+ */
+function jwtAal(token: string): string | null {
+  try {
+    const part = token.split('.')[1] ?? '';
+    const json = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof json?.aal === 'string' ? json.aal : null;
+  } catch {
+    return null;
+  }
+}
+
 export function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -147,6 +161,21 @@ export async function guard(
     throw new HttpError(403, 'Permessi insufficienti per questa operazione', 'forbidden_role');
   }
 
+  // --- 3b. Verifica a due fattori per i ruoli con privilegi ----------------
+  // Se l'utente ha attivato un secondo fattore (MFA/TOTP), per titolare e
+  // amministratore la sessione deve essere stata verificata (token `aal2`): una
+  // sessione ottenuta con la sola password (`aal1`) non può operare, nemmeno se
+  // il client tentasse di chiamare direttamente l'API. Per chi non ha attivato
+  // la verifica a due fattori il comportamento resta invariato.
+  if (role === 'owner' || role === 'admin') {
+    const hasVerifiedFactor = (user.factors ?? []).some(
+      (f) => f.status === 'verified' && f.factor_type === 'totp'
+    );
+    if (hasVerifiedFactor && jwtAal(token) !== 'aal2') {
+      throw new HttpError(401, 'Verifica a due fattori richiesta', 'mfa_required');
+    }
+  }
+
   // --- 4. Licenza / abbonamento ------------------------------------------
   if (opts.feature) {
     const { data: license, error: licErr } = await admin
@@ -187,6 +216,25 @@ export async function guard(
   return { user, companyId, role, admin };
 }
 
+/** Scrive una riga di audit log; non lancia, restituisce l'eventuale errore. */
+async function insertAudit(
+  ctx: GuardContext,
+  action: string,
+  entity?: string,
+  entityId?: string,
+  meta?: Record<string, unknown>
+): Promise<{ error: unknown }> {
+  const { error } = await ctx.admin.from('audit_log').insert({
+    user_id: ctx.user.id,
+    company_id: ctx.companyId,
+    action,
+    entity: entity ?? null,
+    entity_id: entityId ?? null,
+    meta: meta ?? {},
+  });
+  return { error };
+}
+
 /** Registra un'operazione nell'audit log (best-effort, non blocca la risposta). */
 export async function audit(
   ctx: GuardContext,
@@ -196,15 +244,33 @@ export async function audit(
   meta?: Record<string, unknown>
 ): Promise<void> {
   try {
-    await ctx.admin.from('audit_log').insert({
-      user_id: ctx.user.id,
-      company_id: ctx.companyId,
-      action,
-      entity: entity ?? null,
-      entity_id: entityId ?? null,
-      meta: meta ?? {},
-    });
+    const { error } = await insertAudit(ctx, action, entity, entityId, meta);
+    if (error) console.error('[audit] write failed', error);
   } catch (err) {
     console.error('[audit] write failed', err);
+  }
+}
+
+/**
+ * Registra un'operazione CRITICA nell'audit log in modo **garantito**: se la
+ * scrittura fallisce l'errore viene propagato e l'operazione viene interrotta,
+ * così non può esistere un'azione critica senza traccia.
+ *
+ * Nota: `audit_log.user_id`/`company_id` sono semplici `uuid` senza foreign key,
+ * quindi la riga sopravvive alla cancellazione dell'utente o dell'azienda.
+ */
+export async function auditStrict(
+  ctx: GuardContext,
+  action: string,
+  entity?: string,
+  entityId?: string,
+  meta?: Record<string, unknown>
+): Promise<void> {
+  try {
+    const { error } = await insertAudit(ctx, action, entity, entityId, meta);
+    if (error) throw new HttpError(500, 'Registrazione audit non riuscita', 'audit_error');
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    throw new HttpError(500, 'Registrazione audit non riuscita', 'audit_error');
   }
 }

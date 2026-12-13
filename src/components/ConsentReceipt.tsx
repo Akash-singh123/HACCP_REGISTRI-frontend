@@ -22,13 +22,15 @@ function useConsentSnapshot() {
 }
 
 export default function ConsentReceipt() {
-  const { user, company } = useAuth();
+  const { user, company, mfaRequired } = useAuth();
   const { consent, decided } = useConsentSnapshot();
   const inFlight = useRef<string | null>(null);
   const companyId = company?.id;
 
   useEffect(() => {
-    if (!user || !companyId || !decided) return;
+    // Con il secondo fattore ancora da verificare la sessione non è ancora
+    // utilizzabile dal backend (aal1): si invia la ricevuta solo dopo la verifica.
+    if (!user || !companyId || !decided || mfaRequired) return;
 
     const signature = `${consent.version}:${consent.analytics ? 1 : 0}:${consent.marketing ? 1 : 0}`;
     let stored: string | null = null;
@@ -59,7 +61,7 @@ export default function ConsentReceipt() {
         // prossimo cambiamento di stato senza disturbare l'utente.
         inFlight.current = null;
       });
-  }, [user, companyId, decided, consent.version, consent.analytics, consent.marketing, consent.decidedAt]);
+  }, [user, companyId, decided, mfaRequired, consent.version, consent.analytics, consent.marketing, consent.decidedAt]);
 
   return null;
 }

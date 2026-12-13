@@ -17,6 +17,8 @@
 
 import {
   guard,
+  audit,
+  auditStrict,
   HttpError,
   json,
   errorResponse,
@@ -188,6 +190,9 @@ async function handleExport(ctx: GuardContext): Promise<Response> {
     company,
   };
 
+  // L'accesso ai dati personali viene tracciato (best-effort: non blocca l'export).
+  await audit(ctx, 'account.export', 'user', ctx.user.id, { scope: isPrivileged ? 'company' : 'self' });
+
   return new Response(JSON.stringify(payload, null, 2), {
     status: 200,
     headers: {
@@ -256,6 +261,10 @@ async function handleDelete(ctx: GuardContext, body: Record<string, unknown>): P
       .select('id, name')
       .in('id', blockedCompanyIds);
     const names = (blockedCompanies ?? []).map((c) => c.name as string).filter(Boolean);
+    // Traccia comunque il tentativo bloccato (best-effort).
+    await audit(ctx, 'account.delete_blocked', 'user', ctx.user.id, {
+      companies: blockedCompanyIds,
+    });
     throw new HttpError(
       409,
       `Sei l'unico titolare di: ${names.join(', ') || 'una o più aziende'}. ` +
@@ -264,6 +273,15 @@ async function handleDelete(ctx: GuardContext, body: Record<string, unknown>): P
     );
   }
 
+  const remainingIds = companyIds.filter((id) => !soleMemberCompanyIds.includes(id));
+
+  // Traccia GARANTITA della cancellazione PRIMA di agire: se l'audit non riesce
+  // l'operazione si interrompe senza cancellare nulla (nessuna azione senza traccia).
+  await auditStrict(ctx, 'account.delete', 'user', ctx.user.id, {
+    companies_deleted: soleMemberCompanyIds,
+    memberships_removed: remainingIds.length,
+  });
+
   // 1) Cancella le aziende di cui l'utente è unico membro (cascade su tutti i dati).
   if (soleMemberCompanyIds.length > 0) {
     const { error } = await admin.from('companies').delete().in('id', soleMemberCompanyIds);
@@ -271,7 +289,6 @@ async function handleDelete(ctx: GuardContext, body: Record<string, unknown>): P
   }
 
   // 2) Rimuove l'appartenenza alle aziende rimanenti.
-  const remainingIds = companyIds.filter((id) => !soleMemberCompanyIds.includes(id));
   if (remainingIds.length > 0) {
     const { error } = await admin
       .from('memberships')

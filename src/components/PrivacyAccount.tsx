@@ -25,6 +25,7 @@ import {
 import { useAuth } from '@/hooks/useAuth';
 import { ApiError, api } from '@/lib/api';
 import { openConsentPreferences } from '@/lib/consent';
+import MfaSettings from '@/components/MfaSettings';
 import { toast } from 'sonner';
 import { Cookie, Download, Loader2, ShieldCheck, Trash2 } from 'lucide-react';
 
@@ -81,7 +82,9 @@ export default function PrivacyAccount() {
   };
 
   return (
-    <Card className="mb-6 border-border/70 shadow-card">
+    <>
+      <MfaSettings />
+      <Card className="mb-6 border-border/70 shadow-card">
       <CardHeader>
         <div className="flex items-start gap-3">
           <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-primary/10 text-primary">
@@ -181,6 +184,7 @@ export default function PrivacyAccount() {
           </AlertDialog>
         </div>
       </CardContent>
-    </Card>
+      </Card>
+    </>
   );
 }
