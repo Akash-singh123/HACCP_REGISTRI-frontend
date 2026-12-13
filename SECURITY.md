@@ -169,8 +169,9 @@ violare gli obblighi di tenuta dei registri alimentari. Categorie:
 Il secondo fattore **TOTP** (app autenticatrice) è **implementato** ed è previsto, come minimo, per
 gli **account amministratore** (owner/admin, platform admin).
 
-- **Abilitazione lato progetto** — *Dashboard → Authentication → MFA*: attivare TOTP. È un
-  prerequisito di piattaforma: senza il provider abilitato le API MFA non funzionano.
+- **Abilitazione lato progetto** — *Dashboard → Authentication → MFA*: TOTP. Nel progetto di
+  produzione risulta **già abilitato** (`mfa_totp_enroll_enabled` e `mfa_totp_verify_enabled` = `true`),
+  quindi le API MFA funzionano senza ulteriori configurazioni.
 - **Iscrizione lato client** — card «Sicurezza dell'account» nell'area *Privacy e dati*
   ([MfaSettings.tsx](file:///c:/Users/akash/Desktop/APP/app/shadcn-ui/src/components/MfaSettings.tsx)),
   visibile a owner/admin/platform admin: iscrizione (QR + chiave manuale), verifica del codice,
