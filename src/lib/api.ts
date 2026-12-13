@@ -769,6 +769,8 @@ export interface PrintJob {
   payload: LabelPayload | Record<string, unknown>;
   error: string;
   attempts: number;
+  /** true per i lavori della coda differita ("salva e metti in coda"). */
+  deferred: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -786,6 +788,8 @@ export interface PrintJobRecordPayload {
   target?: string;
   /** Ponte di stampa: byte del lavoro (base64) che il ponte invierà alla stampante. */
   data?: string;
+  /** Coda differita: lavoro senza stampante, stampabile più tardi da un altro dispositivo. */
+  deferred?: boolean;
 }
 
 /** Ponte di stampa: dispositivo sempre acceso che invia i lavori alla stampante. */
@@ -1438,10 +1442,12 @@ export const api = {
       call<{ ok: boolean }>('printing', { action: 'printers.delete', id }, companyId),
     recordJob: (companyId: string, payload: PrintJobRecordPayload) =>
       call<{ job: PrintJob }>('printing', { action: 'jobs.record', ...payload }, companyId),
-    updateJob: (companyId: string, payload: { id: string; status: PrintJobStatus; error?: string; attempts?: number }) =>
+    updateJob: (companyId: string, payload: { id: string; status: PrintJobStatus; error?: string; attempts?: number; deferred?: boolean }) =>
       call<{ job: PrintJob }>('printing', { action: 'jobs.update', ...payload }, companyId),
-    listJobs: (companyId: string, opts?: { lotto?: string; limit?: number }) =>
+    listJobs: (companyId: string, opts?: { lotto?: string; limit?: number; status?: PrintJobStatus; deferred?: boolean }) =>
       call<{ jobs: PrintJob[] }>('printing', { action: 'jobs.list', ...opts }, companyId),
+    deleteJob: (companyId: string, id: string) =>
+      call<{ ok: boolean }>('printing', { action: 'jobs.delete', id }, companyId),
     // Ponte di stampa (per la stampa da qualsiasi dispositivo, iPhone incluso).
     listAgents: (companyId: string) =>
       call<{ agents: PrintAgent[] }>('printing', { action: 'agents.list' }, companyId),
@@ -1615,9 +1621,11 @@ export const activePrinting = {
   setDefaultPrinter: (id: string) => api.printing.setDefaultPrinter(requireCompany(), id),
   deletePrinter: (id: string) => api.printing.deletePrinter(requireCompany(), id),
   recordJob: (payload: PrintJobRecordPayload) => api.printing.recordJob(requireCompany(), payload),
-  updateJob: (payload: { id: string; status: PrintJobStatus; error?: string; attempts?: number }) =>
+  updateJob: (payload: { id: string; status: PrintJobStatus; error?: string; attempts?: number; deferred?: boolean }) =>
     api.printing.updateJob(requireCompany(), payload),
-  listJobs: (opts?: { lotto?: string; limit?: number }) => api.printing.listJobs(requireCompany(), opts),
+  listJobs: (opts?: { lotto?: string; limit?: number; status?: PrintJobStatus; deferred?: boolean }) =>
+    api.printing.listJobs(requireCompany(), opts),
+  deleteJob: (id: string) => api.printing.deleteJob(requireCompany(), id),
   listAgents: () => api.printing.listAgents(requireCompany()),
   createAgent: (name: string) => api.printing.createAgent(requireCompany(), name),
   deleteAgent: (id: string) => api.printing.deleteAgent(requireCompany(), id),

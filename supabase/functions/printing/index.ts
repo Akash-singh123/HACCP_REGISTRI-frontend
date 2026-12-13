@@ -80,6 +80,7 @@ interface JobRow {
   payload: Record<string, unknown>;
   error: string | null;
   attempts: number;
+  deferred: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -97,6 +98,7 @@ function mapJob(j: JobRow) {
     payload: j.payload ?? {},
     error: j.error ?? '',
     attempts: j.attempts,
+    deferred: j.deferred ?? false,
     createdAt: j.created_at,
     updatedAt: j.updated_at,
   };
@@ -130,7 +132,7 @@ function newAgentToken(): string {
 const PRINTER_COLUMNS =
   'id, name, manufacturer, model, connection, protocol, driver, address, label_format, target, is_default, created_at, updated_at';
 const JOB_COLUMNS =
-  'id, printer_id, idempotency_key, status, copies, protocol, driver, lotto, payload, error, attempts, created_at, updated_at';
+  'id, printer_id, idempotency_key, status, copies, protocol, driver, lotto, payload, error, attempts, deferred, created_at, updated_at';
 const AGENT_COLUMNS = 'id, name, token, last_seen_at, created_at';
 
 Deno.serve(async (req: Request) => {
@@ -279,6 +281,9 @@ Deno.serve(async (req: Request) => {
           target: cleanText(body.target, 200),
           updated_at: new Date().toISOString(),
         };
+        // Coda differita ("salva e metti in coda"): lavoro senza stampante
+        // assegnata, stampabile più tardi da un altro dispositivo.
+        if (body.deferred === true) record.deferred = true;
         // I byte possono essere grandi (raster): cap a 4 MB per sicurezza.
         if (typeof body.data === 'string' && body.data.length > 0 && body.data.length <= 4_000_000) {
           record.data = body.data;
@@ -311,6 +316,9 @@ Deno.serve(async (req: Request) => {
         if (body.attempts !== undefined) {
           patch.attempts = Math.max(Number(body.attempts) || 0, 0);
         }
+        if (body.deferred !== undefined) {
+          patch.deferred = body.deferred === true;
+        }
 
         const { data, error } = await ctx.admin
           .from('print_jobs')
@@ -333,10 +341,30 @@ Deno.serve(async (req: Request) => {
           .order('created_at', { ascending: false })
           .limit(Math.min(Math.max(Number(body.limit ?? 50) || 50, 1), 200));
         if (lotto) query = query.eq('lotto', lotto);
+        // Coda differita: solo i lavori accodati per la stampa successiva.
+        if (body.deferred === true) query = query.eq('deferred', true);
+        const status = cleanText(body.status, 20);
+        if (status) query = query.eq('status', pick(status, JOB_STATUSES, 'status', 'queued'));
 
         const { data, error } = await query;
         if (error) throw new HttpError(500, 'Errore lettura storico stampe', 'db_error');
         return json({ jobs: (data ?? []).map((j) => mapJob(j as JobRow)) });
+      }
+
+      case 'jobs.delete': {
+        requireWrite(ctx);
+        const id = cleanText(body.id, 64);
+        if (!id) throw new HttpError(400, 'Lavoro non specificato', 'bad_id');
+
+        const { error } = await ctx.admin
+          .from('print_jobs')
+          .delete()
+          .eq('id', id)
+          .eq('company_id', ctx.companyId);
+        if (error) throw new HttpError(500, 'Errore eliminazione lavoro', 'db_error');
+
+        await audit(ctx, 'job.delete', 'print_jobs', id);
+        return json({ ok: true });
       }
 
       // --------------------------------------------------------------- PONTE

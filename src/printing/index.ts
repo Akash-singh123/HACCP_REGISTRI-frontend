@@ -46,6 +46,13 @@ export type {
 
 export { printQueue } from './service/jobQueue';
 export type { QueuedJob, QueueSnapshot } from './service/jobQueue';
+export {
+  enqueueDeferredJob,
+  listDeferredJobs,
+  printDeferredJob,
+  removeDeferredJob,
+} from './service/deferredQueue';
+export type { DeferredJobInput, DeferredPrintOutcome } from './service/deferredQueue';
 export { printerRegistry } from './service/printerRegistry';
 
 export { usePrintersStore } from './store/printersStore';

@@ -16,7 +16,7 @@ import { ConsumeLotDialog } from '@/components/ConsumeLotDialog';
 import { StockAuditDialog } from '@/components/StockAuditDialog';
 import { toast } from 'sonner';
 import { activeDocs, activePrinting, findEarlierFefoLot, pickFefoLot, readExpiryRules, resolveExpiryRule, type ConsumableLot, type LabelPayload, type PrintJob, type SemiProductBatch, type StockStatus } from '@/lib/api';
-import { newIdempotencyKey, printLabel, printQueue, printerRegistry, usePrintersStore } from '@/printing';
+import { enqueueDeferredJob, listDeferredJobs, newIdempotencyKey, printDeferredJob, printLabel, printQueue, printerRegistry, removeDeferredJob, usePrintersStore } from '@/printing';
 import { ReprintDialog } from '@/components/printing/ReprintDialog';
 import { useAuth } from '@/hooks/useAuth';
 import { DOC_FOLDERS, readTextFile, writeTextFile, blobToBase64, saveBlob } from '@/lib/docs';
@@ -190,12 +190,21 @@ export default function Semilavorati({
 
   // Stampa etichette: intenzione di stampa dopo il salvataggio, storico recente e ristampa.
   const printIntentRef = useRef(false);
+  // Accodamento differita ("salva e metti in coda"): stampa rimandata da un altro dispositivo.
+  const queueIntentRef = useRef(false);
   // Connessione avviata al clic: Web Bluetooth richiede un gesto dell'utente,
   // che potrebbe scadere durante il salvataggio del prodotto.
   const preconnectRef = useRef<Promise<unknown> | null>(null);
+  // Connessione avviata al clic per "Stampa tutte" (coda differita).
+  const queuePreconnectRef = useRef<Promise<unknown> | null>(null);
   const [printingLabel, setPrintingLabel] = useState(false);
+  const [queueingLabel, setQueueingLabel] = useState(false);
   const [recentJobs, setRecentJobs] = useState<PrintJob[]>([]);
   const [reprintJob, setReprintJob] = useState<PrintJob | null>(null);
+  // Coda differita condivisa: etichette accodate e in attesa di stampa.
+  const [queuedJobs, setQueuedJobs] = useState<PrintJob[]>([]);
+  const [queuedLoading, setQueuedLoading] = useState(false);
+  const [printingQueue, setPrintingQueue] = useState(false);
 
   const [selectedProduct, setSelectedProduct] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>('');
@@ -623,6 +632,22 @@ export default function Semilavorati({
     if (printersLoaded) void loadRecentJobs();
   }, [printersLoaded]);
 
+  /** Ricarica la coda differita condivisa (etichette accodate e in attesa). */
+  async function loadQueuedJobs() {
+    setQueuedLoading(true);
+    try {
+      setQueuedJobs(await listDeferredJobs());
+    } catch {
+      /* coda non disponibile: non blocca la registrazione */
+    } finally {
+      setQueuedLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (printersLoaded) void loadQueuedJobs();
+  }, [printersLoaded]);
+
   /** Dati necessari all'etichetta, restituiti dal salvataggio. */
   interface SavedProduction {
     prodotto: string;
@@ -677,6 +702,106 @@ export default function Semilavorati({
     } finally {
       setPrintingLabel(false);
     }
+  }
+
+  /**
+   * Accoda l'etichetta di una produzione appena salvata per la stampa differita.
+   * Il lavoro resta sul server (senza byte raster): potrà essere stampato più
+   * tardi da un altro dispositivo, es. un Android collegato alla stampante.
+   */
+  async function queueProductionLabel(saved: SavedProduction) {
+    const payload: LabelPayload = {
+      prodotto: saved.prodotto,
+      lottoProdotto: saved.lotto,
+      dataProduzione: saved.dataProduzione,
+      dataScadenza: saved.dataScadenza,
+      quantita: saved.quantita,
+      unita: saved.unita,
+      ristorante: company?.name,
+      preparatoIl: new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }),
+    };
+    const copies = defaultPrinter()?.labelFormat?.copies ?? 1;
+    setQueueingLabel(true);
+    try {
+      await enqueueDeferredJob({ payload, lotto: saved.lotto, copies });
+      toast.success('Prodotto salvato e messo in coda di stampa', {
+        description: 'Potrai stampare l’etichetta da un altro dispositivo (es. Android) nella sezione “Etichette in attesa”.',
+      });
+      void loadQueuedJobs();
+    } catch (e) {
+      toast.warning('Prodotto salvato, ma accodamento non riuscito', {
+        description: e instanceof Error ? e.message : 'Riprova dalla sezione “Etichette in attesa”.',
+      });
+    } finally {
+      setQueueingLabel(false);
+    }
+  }
+
+  /** Stampa una singola etichetta in attesa con la stampante predefinita. */
+  async function printQueuedJob(job: PrintJob): Promise<boolean> {
+    const printer = defaultPrinter();
+    if (!printer) {
+      toast.info('Nessuna stampante configurata', {
+        description: 'Aggiungila in Impostazioni → Stampanti ed etichette per stampare le etichette.',
+      });
+      return false;
+    }
+    const result = await printDeferredJob(job, printer);
+    if (result.ok) {
+      toast.success(
+        result.status === 'confirmed' ? 'Etichetta stampata e confermata' : `Etichetta inviata a ${printer.name}`
+      );
+      void loadQueuedJobs();
+      void loadRecentJobs();
+      return true;
+    }
+    toast.error('Stampa non riuscita', { description: `${result.error ?? ''} L’etichetta resta in coda.` });
+    return false;
+  }
+
+  /** Stampa tutte le etichette in attesa (coda differita condivisa). */
+  async function printAllQueued() {
+    const printer = defaultPrinter();
+    if (!printer) {
+      toast.info('Nessuna stampante configurata', {
+        description: 'Aggiungila in Impostazioni → Stampanti ed etichette per stampare le etichette.',
+      });
+      return;
+    }
+    setPrintingQueue(true);
+    try {
+      // Attende la connessione già avviata al clic (se presente).
+      const preconnect = queuePreconnectRef.current;
+      queuePreconnectRef.current = null;
+      if (preconnect) await preconnect.catch(() => undefined);
+
+      let ok = 0;
+      let ko = 0;
+      for (const job of queuedJobs) {
+        const result = await printDeferredJob(job, printer);
+        if (result.ok) ok += 1;
+        else ko += 1;
+      }
+      await loadQueuedJobs();
+      void loadRecentJobs();
+      if (ok > 0) {
+        toast.success(
+          `${ok} etichett${ok === 1 ? 'a' : 'e'} stampat${ok === 1 ? 'a' : 'e'}` +
+            (ko > 0 ? `, ${ko} non riuscit${ko === 1 ? 'a' : 'e'}` : '')
+        );
+      } else {
+        toast.error('Nessuna etichetta stampata', { description: 'Le etichette restano in coda.' });
+      }
+    } finally {
+      setPrintingQueue(false);
+    }
+  }
+
+  /** Rimuove un'etichetta dalla coda senza stamparla. */
+  async function discardQueuedJob(job: PrintJob) {
+    await removeDeferredJob(job.id);
+    setQueuedJobs((prev) => prev.filter((j) => j.id !== job.id));
+    toast.success('Etichetta rimossa dalla coda');
   }
 
   /** Salva la produzione nel registro. Restituisce i dati per l'etichetta, o null in caso di errore/validazione. */
@@ -752,9 +877,13 @@ export default function Semilavorati({
 
   const onSubmit = handleSubmit(async (values) => {
     const withPrint = printIntentRef.current;
+    const withQueue = queueIntentRef.current;
     printIntentRef.current = false;
+    queueIntentRef.current = false;
     const saved = await saveRegistration(values);
-    if (saved && withPrint) await printProductionLabel(saved);
+    if (!saved) return;
+    if (withPrint) await printProductionLabel(saved);
+    else if (withQueue) await queueProductionLabel(saved);
   });
 
   // Form per aggiungere nuovo template
@@ -1380,14 +1509,14 @@ export default function Semilavorati({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-4">
-                  <Button type="submit" disabled={isLoading || printingLabel}>
-                    {isLoading && !printIntentRef.current ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                  <Button type="submit" disabled={isLoading || printingLabel || queueingLabel}>
+                    {isLoading && !printIntentRef.current && !queueIntentRef.current ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
                     Salva
                   </Button>
                   <Button
                     type="button"
                     variant="secondary"
-                    disabled={isLoading || printingLabel}
+                    disabled={isLoading || printingLabel || queueingLabel}
                     onClick={() => {
                       printIntentRef.current = true;
                       // Avvia subito la connessione: il gesto utente è ancora valido.
@@ -1398,6 +1527,19 @@ export default function Semilavorati({
                   >
                     {printingLabel ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
                     Salva e stampa etichetta
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    disabled={isLoading || printingLabel || queueingLabel}
+                    title="Salva il prodotto e accoda l’etichetta: potrai stamparla più tardi da un altro dispositivo (es. Android)."
+                    onClick={() => {
+                      queueIntentRef.current = true;
+                      void onSubmit();
+                    }}
+                  >
+                    {queueingLabel ? <Loader2 className="h-4 w-4 animate-spin" /> : <ListChecks className="h-4 w-4" />}
+                    Salva e metti in coda
                   </Button>
                   <Button type="button" variant="outline" onClick={handleUploadPdf}>
                     <Upload className="h-4 w-4" />
@@ -1591,7 +1733,93 @@ export default function Semilavorati({
 
           <Separator />
 
-          {/* ── 5. ETICHETTE RECENTI ─────────────────────────── */}
+          {/* ── 5. ETICHETTE IN ATTESA (coda differita) ──────── */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ListChecks className="h-4 w-4 text-muted-foreground" />
+                <h3 className="section-title">Etichette in attesa</h3>
+                <Badge variant="secondary">{queuedJobs.length}</Badge>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button variant="ghost" size="sm" onClick={() => void loadQueuedJobs()} disabled={queuedLoading}>
+                  {queuedLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCcw className="h-4 w-4" />}
+                  Aggiorna
+                </Button>
+                <Button
+                  size="sm"
+                  disabled={printingQueue || queuedJobs.length === 0}
+                  onClick={() => {
+                    // Avvia subito la connessione: Web Bluetooth richiede un gesto dell'utente.
+                    const printer = defaultPrinter();
+                    queuePreconnectRef.current = printer ? printerRegistry.acquire(printer).catch(() => undefined) : null;
+                    void printAllQueued();
+                  }}
+                >
+                  {printingQueue ? <Loader2 className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
+                  Stampa tutte
+                </Button>
+              </div>
+            </div>
+
+            <p className="text-xs text-muted-foreground">
+              Etichette accodate da questo o da altri dispositivi (es. iPhone). La stampa usa la stampante predefinita di questo dispositivo.
+            </p>
+
+            {queuedLoading && queuedJobs.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-border bg-muted/30 px-4 py-6 text-center text-sm text-muted-foreground">
+                Caricamento coda…
+              </p>
+            ) : queuedJobs.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-border bg-muted/30 px-4 py-6 text-center text-sm text-muted-foreground">
+                Nessuna etichetta in attesa. Registra una produzione con “Salva e metti in coda” per accodare l’etichetta e stamparla più tardi.
+              </p>
+            ) : (
+              <div className="overflow-hidden rounded-xl border border-border/70">
+                <div className="divide-y divide-border/70">
+                  {queuedJobs.map((job) => {
+                    const p = (job.payload ?? {}) as Partial<LabelPayload>;
+                    return (
+                      <div key={job.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">{p.prodotto || 'Etichetta'}</p>
+                          <p className="truncate text-xs text-muted-foreground">
+                            Lotto {job.lotto || p.lottoProdotto || '—'}
+                            {job.createdAt ? ` · ${new Date(job.createdAt).toLocaleString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}
+                            {job.copies > 1 ? ` · ${job.copies} copie` : ''}
+                          </p>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="shrink-0"
+                          disabled={printingQueue}
+                          onClick={() => void printQueuedJob(job)}
+                        >
+                          <Printer className="h-4 w-4" />
+                          Stampa
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="shrink-0 text-destructive hover:text-destructive"
+                          disabled={printingQueue}
+                          onClick={() => void discardQueuedJob(job)}
+                          aria-label="Rimuovi dalla coda"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+
+          <Separator />
+
+          {/* ── 6. ETICHETTE RECENTI ─────────────────────────── */}
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
