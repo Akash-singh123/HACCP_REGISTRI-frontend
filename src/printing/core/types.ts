@@ -74,14 +74,23 @@ export function resolveFormat(cfg?: Partial<LabelFormatConfig> | null): Resolved
     const n = Number(v);
     return Number.isFinite(n) && n > 0 ? n : fallback;
   };
+  const orientation: 'portrait' | 'landscape' = cfg?.orientation === 'landscape' ? 'landscape' : 'portrait';
+  const rawWidth = num(cfg?.widthMm, 50);
+  const rawHeight = num(cfg?.heightMm, 25);
+  // L'orientamento Orizzontale ruota l'etichetta di 90°: larghezza e altezza si
+  // scambiano. Il cambio avviene QUI, nell'unico punto in cui il formato viene
+  // risolto, così anteprima (canvas + layout) e stampa (comando SIZE del driver)
+  // usano sempre le stesse dimensioni effettive: un 50 × 25 in orizzontale
+  // diventa 25 × 50, identico in ciò che si vede e in ciò che esce.
+  const swap = orientation === 'landscape';
   return {
-    widthMm: num(cfg?.widthMm, 50),
-    heightMm: num(cfg?.heightMm, 25),
+    widthMm: swap ? rawHeight : rawWidth,
+    heightMm: swap ? rawWidth : rawHeight,
     dpi: num(cfg?.dpi, 203),
     marginMm: Number.isFinite(Number(cfg?.marginMm)) ? Number(cfg?.marginMm) : 1.5,
     fontScale: num(cfg?.fontScale, 1),
     copies: Math.min(Math.max(Math.round(num(cfg?.copies, 1)), 1), 99),
-    orientation: cfg?.orientation === 'landscape' ? 'landscape' : 'portrait',
+    orientation,
     showQr: cfg?.showQr ?? true,
     showBarcode: cfg?.showBarcode ?? false,
     barcodeFormat: cfg?.barcodeFormat ?? 'CODE128',

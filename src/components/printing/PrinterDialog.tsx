@@ -23,6 +23,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { LabelFormatFields } from './LabelFormatFields';
 import { LabelPreview } from './LabelPreview';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -52,6 +53,9 @@ export function PrinterDialog({ open, onOpenChange, printer, restaurantName, onS
   const [searching, setSearching] = useState(false);
   const [saving, setSaving] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  // Anteprima a dimensione reale (1:1): mostra l'etichetta con le dimensioni
+  // fisiche in millimetri, così da verificare la corrispondenza con la stampa.
+  const [previewActualSize, setPreviewActualSize] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -330,12 +334,26 @@ export function PrinterDialog({ open, onOpenChange, printer, restaurantName, onS
           </div>
 
           <div className="space-y-2">
-            <Label className="field-label">Anteprima</Label>
+            <div className="flex items-center justify-between gap-3">
+              <Label className="field-label">Anteprima</Label>
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <Switch checked={previewActualSize} onCheckedChange={setPreviewActualSize} />
+                Dimensione reale (1:1)
+              </label>
+            </div>
             <LabelPreview
               payload={{ ...SAMPLE_PREVIEW, ristorante: restaurantName }}
-              format={resolveFormat({ ...defaultFormat(), ...form.labelFormat })}
+              format={{ ...defaultFormat(), ...form.labelFormat }}
               maxHeight={180}
+              actualSize={previewActualSize}
             />
+            {previewActualSize && (
+              <p className="text-xs text-muted-foreground">
+                L'etichetta è mostrata alle sue dimensioni fisiche reali
+                {' '}({resolveFormat({ ...defaultFormat(), ...form.labelFormat }).widthMm} ×{' '}
+                {resolveFormat({ ...defaultFormat(), ...form.labelFormat }).heightMm} mm).
+              </p>
+            )}
           </div>
         </div>
 

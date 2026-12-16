@@ -19,18 +19,26 @@ export type IngredientTemplate = z.infer<typeof ingredientTemplateSchema>;
 
 /**
  * Template di semilavorato (contenuto di `app_settings.semi_products`).
- * `categoria`, `note` e `ingredienti` possono mancare o essere `null` nei dati
- * storici: vengono normalizzati rispettivamente a `undefined` e `[]`.
+ * `categoria`, `note`, `ingredienti` e gli elenchi di allergeni possono mancare
+ * o essere `null` nei dati storici: vengono normalizzati rispettivamente a
+ * `undefined` e `[]` così un template salvato prima dell'introduzione di questi
+ * campi resta valido senza migrazione.
+ *
+ * `allergeni` elenca gli allergeni a presenza INTENZIONALE scelti in fase di
+ * creazione del prodotto (Reg. UE 1169/2011 art. 9(1)(c), Allegato II): è una
+ * proprietà PERMANENTE del semilavorato, recuperata automaticamente a ogni
+ * preparazione e modificabile in seguito.
  *
  * `contaminazioneCrociata` (audit D6) elenca gli allergeni che possono essere
  * presenti per contaminazione crociata — rappresentazione DISTINTA dagli
- * allergeni intenzionali, che sono derivati automaticamente dagli ingredienti.
+ * allergeni intenzionali.
  */
 export const semiProductTemplateSchema = z.object({
   nome: z.string(),
   categoria: z.string().nullish().transform((v) => v ?? undefined),
   note: z.string().nullish().transform((v) => v ?? undefined),
   ingredienti: z.array(ingredientTemplateSchema).nullish().transform((v) => v ?? []),
+  allergeni: z.array(z.string()).nullish().transform((v) => v ?? []),
   contaminazioneCrociata: z.array(z.string()).nullish().transform((v) => v ?? []),
 });
 

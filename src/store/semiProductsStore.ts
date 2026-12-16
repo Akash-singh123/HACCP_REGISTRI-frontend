@@ -58,13 +58,13 @@ interface SemiProductsState {
 }
 
 const DEFAULT_TEMPLATES: SemiProductTemplate[] = [
-  { nome: 'Salsa base', contaminazioneCrociata: [], ingredienti: [
+  { nome: 'Salsa base', allergeni: [], contaminazioneCrociata: [], ingredienti: [
     { nome: 'Pomodoro' }, { nome: 'Sale' }, { nome: 'Olio' }
   ] },
-  { nome: 'Crema al latte', contaminazioneCrociata: [], ingredienti: [
+  { nome: 'Crema al latte', allergeni: [], contaminazioneCrociata: [], ingredienti: [
     { nome: 'Latte' }, { nome: 'Zucchero' }
   ] },
-  { nome: 'Impasto pizza', contaminazioneCrociata: [], ingredienti: [
+  { nome: 'Impasto pizza', allergeni: [], contaminazioneCrociata: [], ingredienti: [
     { nome: 'Farina' }, { nome: 'Acqua' }, { nome: 'Lievito' }, { nome: 'Sale' }, { nome: 'Olio' }
   ] }
 ];

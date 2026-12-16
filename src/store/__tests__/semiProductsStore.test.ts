@@ -87,7 +87,7 @@ beforeEach(async () => {
 describe('semiProductsStore', () => {
   it('applica lo snapshot del server quando non ci sono scritture locali', async () => {
     get.mockResolvedValueOnce({
-      templates: [{ nome: 'Ragù', categoria: 'Salse', contaminazioneCrociata: [], ingredienti: [{ nome: 'Carne' }] }],
+      templates: [{ nome: 'Ragù', categoria: 'Salse', allergeni: [], contaminazioneCrociata: [], ingredienti: [{ nome: 'Carne' }] }],
       categories: ['Salse'],
     });
 
@@ -113,6 +113,7 @@ describe('semiProductsStore', () => {
     // L'utente crea il prodotto mentre la lettura è ancora in volo.
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Sugo Bolognese',
+      allergeni: [],
       contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }, { nome: 'Passata di pomodoro' }],
     });
@@ -127,7 +128,7 @@ describe('semiProductsStore', () => {
 
   it('registrare una preparazione non altera l\'anagrafica dei prodotti', async () => {
     useSemiProductsStore.setState({
-      templates: [{ nome: 'Sugo Bolognese', contaminazioneCrociata: [], ingredienti: [{ nome: 'Carne macinata' }] }],
+      templates: [{ nome: 'Sugo Bolognese', allergeni: [], contaminazioneCrociata: [], ingredienti: [{ nome: 'Carne macinata' }] }],
     });
 
     await useSemiProductsStore.getState().addBatch({
@@ -176,11 +177,13 @@ describe('semiProductsStore', () => {
 
     const first = useSemiProductsStore.getState().addTemplate({
       nome: 'Sugo Bolognese',
+      allergeni: [],
       contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }],
     });
     const second = useSemiProductsStore.getState().addTemplate({
       nome: 'Ragù',
+      allergeni: [],
       contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }],
     });
@@ -209,6 +212,7 @@ describe('semiProductsStore', () => {
     save.mockRejectedValueOnce(new ApiError('offline', 0));
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Sugo Bolognese',
+      allergeni: [],
       contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }],
     });
@@ -219,6 +223,7 @@ describe('semiProductsStore', () => {
     // allo stato precedente (senza il prodotto appena creato).
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Ragù',
+      allergeni: [],
       contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }],
     });
@@ -230,6 +235,7 @@ describe('semiProductsStore', () => {
     save.mockRejectedValueOnce(new ApiError('offline', 0));
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Pesto',
+      allergeni: [],
       contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Basilico' }, { nome: 'Pinoli' }],
     });
@@ -257,6 +263,7 @@ describe('semiProductsStore', () => {
     // cache locale dell'anagrafica.
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Pesto',
+      allergeni: [],
       contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Basilico' }, { nome: 'Pinoli' }],
     });
@@ -310,5 +317,34 @@ describe('semiProductsStore', () => {
     }));
     await useSemiProductsStore.getState().addBatch({ prodotto: 'Ragù', lotto: 'RG-1' });
     expect(await countPendingMutations(companyId)).toBe(0);
+  });
+
+  it('salva e recupera gli allergeni come proprietà permanente del prodotto', async () => {
+    await useSemiProductsStore.getState().addTemplate({
+      nome: 'Burro fatto in casa',
+      allergeni: ['latte'],
+      contaminazioneCrociata: [],
+      ingredienti: [{ nome: 'Latte' }],
+    });
+
+    const created = useSemiProductsStore.getState().templates.find((t) => t.nome === 'Burro fatto in casa');
+    expect(created?.allergeni).toEqual(['latte']);
+
+    // Gli allergeni sono modificabili: aggiunta e rimozione si riflettono sul
+    // prodotto e vengono persistite nel salvataggio successivo.
+    await useSemiProductsStore.getState().updateTemplate('Burro fatto in casa', {
+      allergeni: ['latte', 'frutta_guscio'],
+    });
+    expect(
+      useSemiProductsStore.getState().templates.find((t) => t.nome === 'Burro fatto in casa')?.allergeni,
+    ).toEqual(['latte', 'frutta_guscio']);
+
+    const last = save.mock.calls[save.mock.calls.length - 1][0] as {
+      templates: { nome: string; allergeni?: string[] }[];
+    };
+    expect(last.templates.find((t) => t.nome === 'Burro fatto in casa')?.allergeni).toEqual([
+      'latte',
+      'frutta_guscio',
+    ]);
   });
 });

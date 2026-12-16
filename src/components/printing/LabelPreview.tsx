@@ -10,12 +10,15 @@ import { Loader2, Tag } from 'lucide-react';
 interface Props {
   payload: LabelPayload;
   format: LabelFormatConfig;
-  /** Altezza massima dell'anteprima in pixel. */
+  /** Altezza massima dell'anteprima in pixel (ignorata con `actualSize`). */
   maxHeight?: number;
+  /** Mostra l'etichetta a dimensione REALE (1:1): larghezza/altezza fisiche in
+   * millimetri, così la resa a schermo corrisponde alle dimensioni impostate. */
+  actualSize?: boolean;
   className?: string;
 }
 
-export function LabelPreview({ payload, format, maxHeight = 220, className }: Props) {
+export function LabelPreview({ payload, format, maxHeight = 220, actualSize = false, className }: Props) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -23,6 +26,13 @@ export function LabelPreview({ payload, format, maxHeight = 220, className }: Pr
   // Le dipendenze sono serializzate: gli oggetti cambiano identità a ogni render.
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const formatKey = useMemo(() => JSON.stringify(format), [format]);
+
+  // Formato effettivo risolto (larghezza/altezza già orientate): serve per
+  // disegnare l'etichetta 1:1 con le dimensioni fisiche reali.
+  const resolved = useMemo(
+    () => resolveFormat(JSON.parse(formatKey) as LabelFormatConfig),
+    [formatKey],
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -50,7 +60,9 @@ export function LabelPreview({ payload, format, maxHeight = 220, className }: Pr
 
   return (
     <div
-      className={`relative grid place-items-center overflow-hidden rounded-xl border border-border/70 bg-muted/40 p-3 ${className ?? ''}`}
+      className={`relative grid place-items-center rounded-xl border border-border/70 bg-muted/40 p-3 ${className ?? ''} ${
+        actualSize ? 'overflow-auto' : 'overflow-hidden'
+      }`}
       style={{ minHeight: 120 }}
     >
       {loading && (
@@ -69,8 +81,12 @@ export function LabelPreview({ payload, format, maxHeight = 220, className }: Pr
         <img
           src={url}
           alt="Anteprima etichetta"
-          className="max-w-full rounded bg-white shadow-card"
-          style={{ maxHeight }}
+          className="rounded bg-white shadow-card"
+          style={
+            actualSize
+              ? { width: `${resolved.widthMm}mm`, height: `${resolved.heightMm}mm` }
+              : { maxWidth: '100%', maxHeight }
+          }
         />
       )}
     </div>

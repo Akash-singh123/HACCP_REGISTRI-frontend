@@ -20,8 +20,8 @@ describe('semiGetResponseSchema', () => {
     });
 
     expect(parsed.templates).toEqual([
-      { nome: 'Salsa', categoria: undefined, note: undefined, ingredienti: [], contaminazioneCrociata: [] },
-      { nome: 'Crema', categoria: 'Dolci', note: undefined, ingredienti: [], contaminazioneCrociata: [] },
+      { nome: 'Salsa', categoria: undefined, note: undefined, ingredienti: [], allergeni: [], contaminazioneCrociata: [] },
+      { nome: 'Crema', categoria: 'Dolci', note: undefined, ingredienti: [], allergeni: [], contaminazioneCrociata: [] },
     ]);
     expect(parsed.categories).toEqual(['Dolci']);
   });
@@ -39,6 +39,7 @@ describe('semiGetResponseSchema', () => {
       categoria: undefined,
       note: undefined,
       ingredienti: [{ nome: 'Farina' }],
+      allergeni: [],
       contaminazioneCrociata: [],
     });
   });

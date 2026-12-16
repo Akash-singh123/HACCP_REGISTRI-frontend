@@ -17,6 +17,10 @@ export const LABEL_PRESETS: LabelFormatPreset[] = [
   { id: '40x30', label: '40 × 30 mm', widthMm: 40, heightMm: 30 },
   { id: '50x30', label: '50 × 30 mm', widthMm: 50, heightMm: 30 },
   { id: '60x40', label: '60 × 40 mm', widthMm: 60, heightMm: 40 },
+  // Etichetta 4×6 pollici: formato standard delle stampanti della famiglia
+  // "Etichette 4×6" (UDY 420B, XP-420B, …). 4 in = 101,6 mm, 6 in = 152,4 mm,
+  // arrotondati a 102 × 152 mm come da specifica delle testine a 203/300 dpi.
+  { id: '4x6', label: '4 × 6 in (102 × 152 mm)', widthMm: 102, heightMm: 152 },
 ];
 
 /** Risoluzioni tipiche delle stampanti termiche per etichette. */

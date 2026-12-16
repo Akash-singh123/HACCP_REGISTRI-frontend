@@ -911,10 +911,18 @@ export default function Semilavorati({
       toast.success('Registrazione salvata con successo nel registro semilavorati');
       reset({ prodotto: '', lotto_prodotto: '', data_produzione: '', data_scadenza: '', quantita: '', unita: '', tipo_data: undefined, conservazione: '', ingredienti: [] });
       setSelectedProduct('');
-      // Allergeni per l'etichetta: quelli INTENZIONALI (derivati dagli
-      // ingredienti) e quelli da contaminazione crociata dichiarati sul
-      // modello prodotto. Restano due elenchi distinti.
-      const allergenLabels: string[] = derivedAllergens.flatMap((id) => {
+      // Allergeni per l'etichetta: quelli INTENZIONALI e quelli da contaminazione
+      // crociata dichiarati sul modello prodotto restano due elenchi distinti.
+      // Gli allergeni intenzionali sono l'UNIONE di:
+      //   - quelli SALVATI sul prodotto (proprietà permanente del semilavorato,
+      //     scelti in creazione/modifica), e
+      //   - quelli DERIVATI automaticamente dagli ingredienti (compatibilità con
+      //     i prodotti storici e con le materie prime in ingresso).
+      // L'unione evita di perdere allergeni già configurati e, al tempo stesso,
+      // continua a derivarli quando le materie prime lo consentono.
+      const savedAllergens = selectedTemplate?.allergeni ?? [];
+      const intentionalAllergens = Array.from(new Set([...savedAllergens, ...derivedAllergens]));
+      const allergenLabels: string[] = intentionalAllergens.flatMap((id) => {
         const nome = ALLERGEN_LIST.find((a) => a.id === id)?.nome;
         return nome ? [nome] : [];
       });
@@ -955,8 +963,8 @@ export default function Semilavorati({
   });
 
   // Form per aggiungere nuovo template
-  const addForm = useForm<{ nome: string; categoria?: string; note?: string; ingredienti: { nome: string }[] }>({
-    defaultValues: { nome: '', categoria: '', note: '', ingredienti: [{ nome: '' }] },
+  const addForm = useForm<{ nome: string; categoria?: string; note?: string; ingredienti: { nome: string }[]; allergeni: string[] }>({
+    defaultValues: { nome: '', categoria: '', note: '', ingredienti: [{ nome: '' }], allergeni: [] },
   });
   const addFields = useFieldArray({ control: addForm.control, name: 'ingredienti' });
 
@@ -969,11 +977,12 @@ export default function Semilavorati({
       categoria: vals.categoria?.trim() || undefined,
       note: vals.note?.trim() || undefined,
       ingredienti: cleaned,
+      allergeni: vals.allergeni ?? [],
       contaminazioneCrociata: [],
     }), 'Prodotto semilavorato aggiunto');
     if (!ok) return;
     setShowAddDialog(false);
-    addForm.reset({ nome: '', categoria: selectedCategory || '', note: '', ingredienti: [{ nome: '' }] });
+    addForm.reset({ nome: '', categoria: selectedCategory || '', note: '', ingredienti: [{ nome: '' }], allergeni: [] });
   });
 
   async function handleUploadPdf() {
@@ -1038,6 +1047,24 @@ export default function Semilavorati({
     if (!name) return toast.error('Inserisci il nome dell’ingrediente');
     const ok = await persistModel(() => addIngredient(tpl.nome, { nome: name }), 'Ingrediente aggiunto alla composizione');
     if (ok) setNewIngredientName('');
+  };
+
+  /**
+   * Attiva/disattiva un allergene a presenza INTENZIONALE salvato sul prodotto
+   * selezionato. È una proprietà PERMANENTE del semilavorato (Reg. UE 1169/2011
+   * art. 9(1)(c)): viene impostata una volta e recuperata automaticamente a
+   * ogni preparazione, ma resta modificabile in qualsiasi momento. La modifica
+   * vale per tutte le future registrazioni.
+   */
+  const handleToggleTemplateAllergen = async (id: AllergenId) => {
+    const tpl = templates.find((t) => t.nome === selectedProduct);
+    if (!tpl) return;
+    const current = tpl.allergeni ?? [];
+    const next = current.includes(id) ? current.filter((a) => a !== id) : [...current, id];
+    await persistModel(
+      () => updateTemplate(tpl.nome, { allergeni: next }),
+      'Allergeni del prodotto aggiornati',
+    );
   };
 
   /**
@@ -1475,8 +1502,10 @@ export default function Semilavorati({
                   </div>
                 </div>
 
-                {/* Allergeni (audit D6/B10): presenza INTENZIONALE derivata dagli
-                    ingredienti, distinta dalla possibile contaminazione crociata. */}
+                {/* Allergeni del semilavorato (audit D6/B10 + Reg. UE 1169/2011
+                    art. 9(1)(c)): gli allergeni a presenza INTENZIONALE sono una
+                    proprietà PERMANENTE del prodotto, recuperata automaticamente
+                    a ogni preparazione e qui modificabile in qualsiasi momento. */}
                 <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
                   <div className="mb-3 flex items-center gap-2">
                     <AlertCircle className="h-4 w-4 text-muted-foreground" />
@@ -1485,7 +1514,38 @@ export default function Semilavorati({
                   </div>
 
                   <div className="space-y-1.5">
-                    <Label className="field-label">Presenza intenzionale (dagli ingredienti)</Label>
+                    <Label className="field-label">Allergeni del prodotto (salvati nel semilavorato)</Label>
+                    <p className="text-xs text-muted-foreground">
+                      Selezionali una volta: vengono recuperati automaticamente e riportati in ogni etichetta di questo prodotto.
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ALLERGEN_LIST.map((a) => {
+                        const active = (selectedTemplate.allergeni ?? []).includes(a.id);
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => handleToggleTemplateAllergen(a.id)}
+                            title={a.dettaglio}
+                            aria-pressed={active}
+                            className={cn(
+                              'rounded-md border px-2.5 py-1 text-xs transition-colors',
+                              active
+                                ? 'border-warning/40 bg-warning/10 text-warning'
+                                : 'border-border bg-background text-muted-foreground hover:bg-muted',
+                            )}
+                          >
+                            {a.breve}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <Separator className="my-3" />
+
+                  <div className="space-y-1.5">
+                    <Label className="field-label">Riconosciuti automaticamente dagli ingredienti</Label>
                     {derivedAllergens.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
                         {derivedAllergens.map((id) => (
@@ -2187,6 +2247,38 @@ export default function Semilavorati({
                 <Plus className="h-4 w-4" />
                 Aggiungi ingrediente
               </Button>
+            </div>
+            <div className="space-y-2">
+              <Label className="field-label">Allergeni (presenza intenzionale)</Label>
+              <p className="text-xs text-muted-foreground">
+                Seleziona gli allergeni contenuti nel prodotto: restano associati al semilavorato e vengono riportati automaticamente nell'etichetta di ogni preparazione. Potrai modificarli in seguito.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {ALLERGEN_LIST.map((a) => {
+                  const selected = (addForm.watch('allergeni') ?? []).includes(a.id);
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      title={a.dettaglio}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        const current = addForm.getValues('allergeni') ?? [];
+                        const next = current.includes(a.id) ? current.filter((x) => x !== a.id) : [...current, a.id];
+                        addForm.setValue('allergeni', next);
+                      }}
+                      className={cn(
+                        'rounded-md border px-2.5 py-1 text-xs transition-colors',
+                        selected
+                          ? 'border-warning/40 bg-warning/10 text-warning'
+                          : 'border-border bg-background text-muted-foreground hover:bg-muted',
+                      )}
+                    >
+                      {a.breve}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
           <DialogFooter>

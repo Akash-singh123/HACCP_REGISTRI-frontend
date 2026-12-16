@@ -14,9 +14,9 @@ import {
   isStandardGattService,
   printerFamilyFor,
 } from '@/printing/transports/webbluetooth';
-import { modelPresetById, protocolMismatch, suggestModelByName } from '@/printing/core/profiles';
+import { modelPresetById, protocolMismatch, suggestModelByName, LABEL_PRESETS } from '@/printing/core/profiles';
 import { tsplDriver } from '@/printing/drivers/tspl';
-import type { RasterImage, ResolvedLabelFormat } from '@/printing/core/types';
+import { resolveFormat, type RasterImage, type ResolvedLabelFormat } from '@/printing/core/types';
 
 const PROFILE_420B = BLE_PRINTER_PROFILES[0];
 
@@ -169,5 +169,39 @@ describe('tsplDriver - BITMAP binario e polarità invertita', () => {
     const image: RasterImage = { widthDots: 8, heightDots: 1, rowBytes: 1, data: new Uint8Array([0x00]) };
     const text = new TextDecoder('latin1').decode(tsplDriver.build(image, format));
     expect(text).toContain('SIZE 50 mm,25 mm');
+  });
+});
+
+describe('resolveFormat - orientamento dell\'etichetta', () => {
+  it('mantiene le dimensioni in verticale (portrait)', () => {
+    const f = resolveFormat({ widthMm: 50, heightMm: 25, orientation: 'portrait' });
+    expect(f.widthMm).toBe(50);
+    expect(f.heightMm).toBe(25);
+    expect(f.orientation).toBe('portrait');
+  });
+
+  it('scambia larghezza e altezza in orizzontale (landscape)', () => {
+    const f = resolveFormat({ widthMm: 50, heightMm: 25, orientation: 'landscape' });
+    // La rotazione di 90° deve risultare in un\'etichetta 25 × 50, sia in
+    // anteprima sia nel comando SIZE inviato alla stampante.
+    expect(f.widthMm).toBe(25);
+    expect(f.heightMm).toBe(50);
+    expect(f.orientation).toBe('landscape');
+  });
+
+  it('applica la rotazione anche al comando SIZE del driver', () => {
+    const f = resolveFormat({ widthMm: 50, heightMm: 25, orientation: 'landscape' });
+    const image: RasterImage = { widthDots: 8, heightDots: 1, rowBytes: 1, data: new Uint8Array([0x00]) };
+    const text = new TextDecoder('latin1').decode(tsplDriver.build(image, f));
+    expect(text).toContain('SIZE 25 mm,50 mm');
+  });
+});
+
+describe('LABEL_PRESETS - formato 4 × 6 pollici', () => {
+  it('include il preset 4 × 6 in (102 × 152 mm)', () => {
+    const preset = LABEL_PRESETS.find((p) => p.id === '4x6');
+    expect(preset).toBeDefined();
+    expect(preset!.widthMm).toBe(102);
+    expect(preset!.heightMm).toBe(152);
   });
 });
