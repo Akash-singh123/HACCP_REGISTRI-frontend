@@ -58,13 +58,13 @@ interface SemiProductsState {
 }
 
 const DEFAULT_TEMPLATES: SemiProductTemplate[] = [
-  { nome: 'Salsa base', ingredienti: [
+  { nome: 'Salsa base', contaminazioneCrociata: [], ingredienti: [
     { nome: 'Pomodoro' }, { nome: 'Sale' }, { nome: 'Olio' }
   ] },
-  { nome: 'Crema al latte', ingredienti: [
+  { nome: 'Crema al latte', contaminazioneCrociata: [], ingredienti: [
     { nome: 'Latte' }, { nome: 'Zucchero' }
   ] },
-  { nome: 'Impasto pizza', ingredienti: [
+  { nome: 'Impasto pizza', contaminazioneCrociata: [], ingredienti: [
     { nome: 'Farina' }, { nome: 'Acqua' }, { nome: 'Lievito' }, { nome: 'Sale' }, { nome: 'Olio' }
   ] }
 ];
@@ -178,11 +178,18 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
   /** Vero se la mutazione in coda riguarda lo stesso lotto/riga indicati. */
   const matchesBatch = (
     mutation: PendingMutation,
-    target: { id?: string; lotto?: string }
+    target: { id?: string; lotto?: string; registrationKey?: string }
   ): boolean => {
     if (mutation.kind === 'semi.batch.upsert') {
-      if (!target.lotto) return false;
       const p = mutation.payload as SemiProductBatchPayload;
+      // La chiave di registrazione identifica la PRODUZIONE anche quando il
+      // server ha assegnato al lotto un suffisso anti-collisione (il lotto
+      // locale non coincide più): senza questo confronto una mutazione superata
+      // resterebbe in coda e verrebbe rieseguita al flush successivo.
+      if (target.registrationKey && p.registrationKey) {
+        return p.registrationKey === target.registrationKey;
+      }
+      if (!target.lotto) return false;
       return String(p.lotto ?? '').trim().toLowerCase() === target.lotto.trim().toLowerCase();
     }
     if (mutation.kind === 'semi.batch.update') {
@@ -313,11 +320,17 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
       try {
         const { item } = await activeData.semi.batches.upsert(nextPayload);
         set({ batches: get().batches.map((b) => (b.id === tempId ? item : b)) });
-        // Un upsert dello stesso lotto rimasto in coda è ormai superato da
+        // Un upsert della stessa produzione rimasto in coda è ormai superato da
         // questa scrittura diretta: rimuoverlo evita che il flush successivo lo
-        // riscriva con dati più vecchi.
+        // riscriva con dati più vecchi. Il confronto usa la chiave di
+        // registrazione (stabile) e, in mancanza, il lotto.
         await dropSuperseded(
-          (m) => m.kind === 'semi.batch.upsert' && matchesBatch(m, { lotto: nextPayload.lotto })
+          (m) =>
+            m.kind === 'semi.batch.upsert' &&
+            matchesBatch(m, {
+              lotto: nextPayload.lotto,
+              registrationKey: nextPayload.registrationKey,
+            })
         );
         return item;
       } catch (err) {

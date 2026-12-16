@@ -104,6 +104,17 @@ export const cleaningChecksToMap = (checks: CleaningCheck[]): Record<string, boo
     return acc;
   }, {});
 
+/**
+ * Motivazioni delle attività non eseguite → mappa id voce → giustificazione.
+ * Le voci svolte o prive di giustificazione restano fuori dalla mappa.
+ */
+export const cleaningChecksToJustifications = (checks: CleaningCheck[]): Record<string, string> =>
+  checks.reduce<Record<string, string>>((acc, c) => {
+    const text = c.justification?.trim();
+    if (!c.done && text) acc[c.itemId] = text;
+    return acc;
+  }, {});
+
 /** Stato del modulo registro giornaliero, derivato dal registro della data scelta. */
 export interface RecordFormState {
   temperatures: Record<string, number>;
@@ -111,6 +122,8 @@ export interface RecordFormState {
   notes: string;
   signature: string;
   planChecks: Record<string, boolean>;
+  /** Giustificazioni delle attività del piano non eseguite (id voce → motivazione). */
+  planJustifications: Record<string, string>;
 }
 
 /**
@@ -127,6 +140,7 @@ export const formStateFromRecord = (record: HaccpRecord | undefined): RecordForm
       notes: '',
       signature: '',
       planChecks: {},
+      planJustifications: {},
     };
   }
   return {
@@ -135,6 +149,9 @@ export const formStateFromRecord = (record: HaccpRecord | undefined): RecordForm
     notes: record.notes || '',
     signature: record.signature || '',
     planChecks: record.cleaningPlan ? cleaningChecksToMap(record.cleaningPlan) : {},
+    planJustifications: record.cleaningPlan
+      ? cleaningChecksToJustifications(record.cleaningPlan)
+      : {},
   };
 };
 

@@ -21,12 +21,17 @@ export type IngredientTemplate = z.infer<typeof ingredientTemplateSchema>;
  * Template di semilavorato (contenuto di `app_settings.semi_products`).
  * `categoria`, `note` e `ingredienti` possono mancare o essere `null` nei dati
  * storici: vengono normalizzati rispettivamente a `undefined` e `[]`.
+ *
+ * `contaminazioneCrociata` (audit D6) elenca gli allergeni che possono essere
+ * presenti per contaminazione crociata — rappresentazione DISTINTA dagli
+ * allergeni intenzionali, che sono derivati automaticamente dagli ingredienti.
  */
 export const semiProductTemplateSchema = z.object({
   nome: z.string(),
   categoria: z.string().nullish().transform((v) => v ?? undefined),
   note: z.string().nullish().transform((v) => v ?? undefined),
   ingredienti: z.array(ingredientTemplateSchema).nullish().transform((v) => v ?? []),
+  contaminazioneCrociata: z.array(z.string()).nullish().transform((v) => v ?? []),
 });
 
 export type SemiProductTemplate = z.infer<typeof semiProductTemplateSchema>;

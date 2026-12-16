@@ -9,6 +9,7 @@ import {
   createHaccpRecord,
   DEFAULT_CLEANING,
   cleaningChecksToMap,
+  cleaningChecksToJustifications,
   formStateFromRecord,
 } from '@/lib/haccpUtils';
 import type { CompanyInfo, HaccpRecord } from '@/types/haccp';
@@ -166,6 +167,26 @@ describe('cleaningChecksToMap', () => {
   });
 });
 
+describe('cleaningChecksToJustifications', () => {
+  it('conserva la motivazione solo delle voci non eseguite', () => {
+    expect(
+      cleaningChecksToJustifications([
+        { itemId: 'a', area: 'Cucina', activity: 'Pavimenti', done: true, justification: 'ignorata' },
+        { itemId: 'b', area: 'Magazzino', activity: 'Scaffali', done: false, justification: 'Area chiusa' },
+        { itemId: 'c', area: 'Cella', activity: 'Pareti', done: false },
+      ])
+    ).toEqual({ b: 'Area chiusa' });
+  });
+
+  it('ignora le motivazioni vuote o di soli spazi', () => {
+    expect(
+      cleaningChecksToJustifications([
+        { itemId: 'a', area: 'Cucina', activity: 'Pavimenti', done: false, justification: '   ' },
+      ])
+    ).toEqual({});
+  });
+});
+
 describe('formStateFromRecord', () => {
   const RECORD: HaccpRecord = {
     id: 'haccp_2025-05-10_1',
@@ -174,7 +195,7 @@ describe('formStateFromRecord', () => {
     cleaning: { ...DEFAULT_CLEANING, floors: false },
     cleaningPlan: [
       { itemId: 'a', area: 'Cucina', activity: 'Pavimenti', done: true },
-      { itemId: 'b', area: 'Magazzino', activity: 'Scaffali', done: false },
+      { itemId: 'b', area: 'Magazzino', activity: 'Scaffali', done: false, justification: 'Magazzino chiuso' },
     ],
     notes: 'Nota del giorno',
     signature: 'data:image/png;base64,AAA',
@@ -189,6 +210,7 @@ describe('formStateFromRecord', () => {
     expect(state.notes).toBe('Nota del giorno');
     expect(state.signature).toBe('data:image/png;base64,AAA');
     expect(state.planChecks).toEqual({ a: true, b: false });
+    expect(state.planJustifications).toEqual({ b: 'Magazzino chiuso' });
   });
 
   it('senza registro restituisce un modulo vuoto', () => {
@@ -197,6 +219,7 @@ describe('formStateFromRecord', () => {
     expect(state.notes).toBe('');
     expect(state.signature).toBe('');
     expect(state.planChecks).toEqual({});
+    expect(state.planJustifications).toEqual({});
   });
 
   it('senza registro non eredita la firma del giorno precedente', () => {

@@ -87,7 +87,7 @@ beforeEach(async () => {
 describe('semiProductsStore', () => {
   it('applica lo snapshot del server quando non ci sono scritture locali', async () => {
     get.mockResolvedValueOnce({
-      templates: [{ nome: 'Ragù', categoria: 'Salse', ingredienti: [{ nome: 'Carne' }] }],
+      templates: [{ nome: 'Ragù', categoria: 'Salse', contaminazioneCrociata: [], ingredienti: [{ nome: 'Carne' }] }],
       categories: ['Salse'],
     });
 
@@ -113,6 +113,7 @@ describe('semiProductsStore', () => {
     // L'utente crea il prodotto mentre la lettura è ancora in volo.
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Sugo Bolognese',
+      contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }, { nome: 'Passata di pomodoro' }],
     });
 
@@ -126,7 +127,7 @@ describe('semiProductsStore', () => {
 
   it('registrare una preparazione non altera l\'anagrafica dei prodotti', async () => {
     useSemiProductsStore.setState({
-      templates: [{ nome: 'Sugo Bolognese', ingredienti: [{ nome: 'Carne macinata' }] }],
+      templates: [{ nome: 'Sugo Bolognese', contaminazioneCrociata: [], ingredienti: [{ nome: 'Carne macinata' }] }],
     });
 
     await useSemiProductsStore.getState().addBatch({
@@ -175,10 +176,12 @@ describe('semiProductsStore', () => {
 
     const first = useSemiProductsStore.getState().addTemplate({
       nome: 'Sugo Bolognese',
+      contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }],
     });
     const second = useSemiProductsStore.getState().addTemplate({
       nome: 'Ragù',
+      contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }],
     });
 
@@ -206,6 +209,7 @@ describe('semiProductsStore', () => {
     save.mockRejectedValueOnce(new ApiError('offline', 0));
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Sugo Bolognese',
+      contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }],
     });
     expect(await countPendingMutations(companyId)).toBe(1);
@@ -215,6 +219,7 @@ describe('semiProductsStore', () => {
     // allo stato precedente (senza il prodotto appena creato).
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Ragù',
+      contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Carne macinata' }],
     });
     expect(await countPendingMutations(companyId)).toBe(0);
@@ -225,6 +230,7 @@ describe('semiProductsStore', () => {
     save.mockRejectedValueOnce(new ApiError('offline', 0));
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Pesto',
+      contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Basilico' }, { nome: 'Pinoli' }],
     });
     expect(await countPendingMutations(companyId)).toBe(1);
@@ -251,6 +257,7 @@ describe('semiProductsStore', () => {
     // cache locale dell'anagrafica.
     await useSemiProductsStore.getState().addTemplate({
       nome: 'Pesto',
+      contaminazioneCrociata: [],
       ingredienti: [{ nome: 'Basilico' }, { nome: 'Pinoli' }],
     });
     expect(localStorage.getItem('alimex.semi.v1.' + companyId)).toBeTruthy();

@@ -6,7 +6,7 @@ import { captureError } from './observability';
 // raggiungibile dal dispositivo, faceva fallire SEMPRE `semi.get` — e con essa
 // la lettura dell'anagrafica, facendo "sparire" i prodotti semilavorati.
 import { semiGetResponseSchema, type SemiGetResponse, type SemiProductTemplate } from './schemas';
-import type { HaccpRecord, CleaningCheck, Equipment, EquipmentKind } from '@/types/haccp';
+import type { HaccpRecord, HaccpRecordVersion, CleaningCheck, Equipment, EquipmentKind, Nonconformity } from '@/types/haccp';
 
 export class ApiError extends Error {
   status: number;
@@ -269,6 +269,31 @@ export interface CleaningPlanItemPayload {
   position?: number;
 }
 
+/** Payload di creazione/aggiornamento di una non conformità (audit D4). */
+export interface NonconformityPayload {
+  id?: string;
+  locationId?: string;
+  source: Nonconformity['source'];
+  severity: Nonconformity['severity'];
+  title: string;
+  description?: string;
+  detectedOn?: string;
+  status?: Nonconformity['status'];
+  correctiveAction?: string;
+  verification?: string;
+}
+
+/** Evento rilevato che genera automaticamente una non conformità. */
+export interface NonconformityEvent {
+  source: Nonconformity['source'];
+  /** Riferimento all'evento (id attrezzatura, voce del piano, lotto, ...). */
+  sourceRef: string;
+  title: string;
+  description?: string;
+  severity?: Nonconformity['severity'];
+  detectedOn?: string;
+}
+
 /** Payload per il salvataggio di un registro HACCP giornaliero. */
 export interface RecordUpsertPayload {
   date: string;
@@ -284,6 +309,9 @@ export interface RecordUpsertPayload {
 
 /** Stato del ciclo di vita di una scorta (nessuna cancellazione fisica). */
 export type StockStatus = 'active' | 'archived' | 'discarded';
+
+/** Esito del controllo di ricevimento merci (audit D3 / B7). */
+export type ReceivingOutcome = 'accettato' | 'accettato_con_riserva' | 'respinto';
 
 /** Materia prima in ingresso così come restituita dal backend. */
 export interface IncomingFoodRow {
@@ -301,6 +329,13 @@ export interface IncomingFoodRow {
   stato: StockStatus;
   archiviatoIl: string | null;
   scartatoIl: string | null;
+  /** Allergeni della materia prima (audit D6): assente sui lotti storici. */
+  allergeni?: string[] | null;
+  /** Controllo di ricevimento (audit D3): assente sui lotti storici. */
+  receivingTemp?: number | null;
+  receivingIntact?: boolean | null;
+  receivingOutcome?: ReceivingOutcome | null;
+  receivingNotes?: string;
   createdAt: number;
 }
 
@@ -319,6 +354,13 @@ export interface IncomingFoodPayload {
   unita?: string;
   categoria?: string;
   stato?: StockStatus;
+  /** Allergeni della materia prima (audit D6). */
+  allergeni?: string[];
+  /** Controllo di ricevimento (audit D3). */
+  receivingTemp?: number | null;
+  receivingIntact?: boolean | null;
+  receivingOutcome?: ReceivingOutcome | null;
+  receivingNotes?: string;
 }
 
 /** Lotto di semilavorato prodotto internamente. */
@@ -345,6 +387,13 @@ export interface SemiProductBatch {
 export interface SemiProductBatchPayload {
   /** Sede del lotto: se assente il backend usa la sede predefinita. */
   locationId?: string;
+  /**
+   * Chiave di registrazione stabile della PRODUZIONE (UUID): identifica la
+   * registrazione e rende idempotente il replay offline. Il backend usa questa
+   * chiave come identità e risolve le collisioni di lotto con un suffisso.
+   * Va generata UNA volta e riutilizzata identica a ogni retry.
+   */
+  registrationKey?: string;
   prodotto: string;
   lotto: string;
   dataProduzione?: string;
@@ -1262,6 +1311,13 @@ export const api = {
         call<{ ok: boolean }>('haccp-data', { action: 'records.deleteByMonth', year, month, locationId }, companyId),
       deleteAll: (companyId: string, locationId?: string) =>
         call<{ ok: boolean }>('haccp-data', { action: 'records.deleteAll', locationId }, companyId),
+      // Cronologia (versioning) dei registri: snapshot precedenti a modifiche/eliminazioni.
+      versions: (companyId: string, options?: { locationId?: string; date?: string; limit?: number }) =>
+        call<{ versions: HaccpRecordVersion[] }>(
+          'haccp-data',
+          { action: 'records.versions', ...options },
+          companyId
+        ),
     },
     incoming: {
       list: (companyId: string, locationId?: string) =>
@@ -1367,6 +1423,27 @@ export const api = {
         call<{ item: Location }>('haccp-data', { action: 'locations.upsert', ...payload }, companyId),
       remove: (companyId: string, id: string) =>
         call<{ ok: boolean }>('haccp-data', { action: 'locations.delete', id }, companyId),
+    },
+    // Registro centrale delle non conformità e delle azioni correttive (D4).
+    nonconformities: {
+      list: (companyId: string, options?: { locationId?: string; status?: string; limit?: number }) =>
+        call<{ items: Nonconformity[] }>('haccp-data', { action: 'nonconformities.list', ...options }, companyId),
+      upsert: (companyId: string, payload: NonconformityPayload) =>
+        call<{ item: Nonconformity }>('haccp-data', { action: 'nonconformities.upsert', ...payload }, companyId),
+      setStatus: (
+        companyId: string,
+        payload: {
+          id: string;
+          status: Nonconformity['status'];
+          correctiveAction?: string;
+          verification?: string;
+        }
+      ) => call<{ item: Nonconformity }>('haccp-data', { action: 'nonconformities.setStatus', ...payload }, companyId),
+      remove: (companyId: string, id: string) =>
+        call<{ ok: boolean }>('haccp-data', { action: 'nonconformities.delete', id }, companyId),
+      // Generazione automatica/idempotente da eventi rilevati.
+      syncEvents: (companyId: string, events: NonconformityEvent[], locationId?: string) =>
+        call<{ created: number }>('haccp-data', { action: 'nonconformities.syncEvents', events, locationId }, companyId),
     },
   },
 
@@ -1553,6 +1630,11 @@ export const activeData = {
     deleteByMonth: (year: number, month: number) =>
       api.data.records.deleteByMonth(requireCompany(), year, month, getActiveLocation() ?? undefined),
     deleteAll: () => api.data.records.deleteAll(requireCompany(), getActiveLocation() ?? undefined),
+    versions: (options?: { date?: string; limit?: number }) =>
+      api.data.records.versions(requireCompany(), {
+        locationId: getActiveLocation() ?? undefined,
+        ...options,
+      }),
   },
   incoming: {
     list: () => api.data.incoming.list(requireCompany(), getActiveLocation() ?? undefined),
@@ -1607,6 +1689,21 @@ export const activeData = {
     list: () => api.data.locations.list(requireCompany()),
     upsert: (payload: LocationPayload) => api.data.locations.upsert(requireCompany(), payload),
     remove: (id: string) => api.data.locations.remove(requireCompany(), id),
+  },
+  nonconformities: {
+    list: (options?: { locationId?: string; status?: string; limit?: number }) =>
+      api.data.nonconformities.list(requireCompany(), options),
+    upsert: (payload: NonconformityPayload) =>
+      api.data.nonconformities.upsert(requireCompany(), payload),
+    setStatus: (payload: {
+      id: string;
+      status: Nonconformity['status'];
+      correctiveAction?: string;
+      verification?: string;
+    }) => api.data.nonconformities.setStatus(requireCompany(), payload),
+    remove: (id: string) => api.data.nonconformities.remove(requireCompany(), id),
+    syncEvents: (events: NonconformityEvent[], locationId?: string) =>
+      api.data.nonconformities.syncEvents(requireCompany(), events, locationId),
   },
   labelOcr: {
     analyze: (payload: { imageBase64: string; mimeType: string }) =>

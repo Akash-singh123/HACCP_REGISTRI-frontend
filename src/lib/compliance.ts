@@ -15,6 +15,7 @@ import type {
   AlertItem,
   AlertSeverity,
   IncomingFoodRow,
+  NonconformityEvent,
   PestAnomaly,
   PestCorrectiveAction,
 } from './api';
@@ -445,6 +446,95 @@ export function buildNonConformities(
       severityRank[a.severity] - severityRank[b.severity] ||
       Number(isNonConformityOpen(b)) - Number(isNonConformityOpen(a)),
   );
+}
+
+// ── Generazione automatica delle non conformità dagli eventi (audit D4/B8) ──
+
+/**
+ * Deriva gli eventi che devono produrre automaticamente una non conformità
+ * registrata: temperature fuori range e attività di sanificazione non eseguite
+ * (Reg. CE 852/2004, art. 5).
+ *
+ * Funzione PURA: riceve il registro e le attrezzature già caricati e restituisce
+ * gli eventi da sincronizzare. Il riferimento (`sourceRef`) è stabile per
+ * (giorno + attrezzatura/voce) così che la generazione lato server sia
+ * idempotente e non produca duplicati a ogni salvataggio.
+ */
+export function deriveRecordEvents(
+  record: HaccpRecord,
+  equipment: Equipment[],
+): NonconformityEvent[] {
+  const events: NonconformityEvent[] = [];
+  const byId = new Map(equipment.map((item) => [item.id, item]));
+  const temperatures = record.temperatures ?? {};
+
+  for (const [equipmentId, raw] of Object.entries(temperatures)) {
+    const value = Number(raw);
+    if (!Number.isFinite(value)) continue;
+    const item = byId.get(equipmentId);
+    const kind: EquipmentKind = item?.kind ?? (/freez/i.test(equipmentId) ? 'freezer' : 'fridge');
+    const range = EQUIPMENT_RANGES[kind];
+    if (!range || !isTemperatureOutOfRange(kind, value)) continue;
+    const label = item?.name ?? equipmentId;
+    events.push({
+      source: 'temperature',
+      sourceRef: `${record.date}:${equipmentId}`,
+      severity: 'high',
+      detectedOn: record.date,
+      title: `Temperatura fuori range – ${label}`,
+      description: `Rilevati ${value} °C il ${record.date}. Intervallo previsto ${range.rangeLabel}.`,
+    });
+  }
+
+  for (const check of record.cleaningPlan ?? []) {
+    if (check.done) continue;
+    const justification = (check.justification ?? '').trim();
+    events.push({
+      source: 'cleaning',
+      sourceRef: `${record.date}:${check.itemId}`,
+      severity: justification ? 'low' : 'medium',
+      detectedOn: record.date,
+      title: `Sanificazione non eseguita – ${check.activity} (${check.area})`,
+      description: justification
+        ? `Attività del ${record.date} non eseguita. Giustificazione: ${justification}`
+        : `Attività del ${record.date} non eseguita e priva di giustificazione.`,
+    });
+  }
+
+  return events;
+}
+
+// ── Derivazione allergeni delle preparazioni (audit D6/B10) ─────────────────
+
+/** Normalizza una denominazione per il confronto ingredienti ↔ materie prime. */
+function normalizeAllergenName(value: string): string {
+  return value.trim().toLowerCase();
+}
+
+/**
+ * Deriva gli allergeni di una preparazione dagli allergeni delle sue materie
+ * prime (Reg. UE 1169/2011, Allegato II). Unisce gli allergeni di ogni
+ * ingrediente la cui denominazione coincide — a meno di spazi e maiuscole —
+ * con una materia prima registrata. Rappresenta la presenza INTENZIONALE,
+ * tenuta distinta dalla contaminazione crociata (gestita separatamente).
+ *
+ * Funzione PURA: restituisce un elenco ordinato e senza duplicati, pronto per
+ * l'etichettatura e per i badge in interfaccia.
+ */
+export function deriveAllergensFromIngredients(
+  ingredientNames: string[],
+  rawMaterials: { nome: string; allergeni?: string[] | null }[],
+): string[] {
+  const allergensByName = new Map<string, string[]>();
+  for (const material of rawMaterials) {
+    allergensByName.set(normalizeAllergenName(material.nome), material.allergeni ?? []);
+  }
+  const derived = new Set<string>();
+  for (const name of ingredientNames) {
+    const allergens = allergensByName.get(normalizeAllergenName(name));
+    if (allergens) for (const allergen of allergens) derived.add(allergen);
+  }
+  return Array.from(derived).sort();
 }
 
 // ── Indice di conformità ───────────────────────────────────────────────────

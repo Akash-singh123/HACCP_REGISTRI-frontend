@@ -29,6 +29,7 @@ import {
   buildOutOfRangeTrend,
   computeComplianceScore,
   countOpenAnomalies,
+  deriveAllergensFromIngredients,
   detectTemperatureDeviations,
   findExpiringLots,
   findMissingRegisterDates,
@@ -314,6 +315,31 @@ describe('non conformità', () => {
   it('deriva lo stato di chiusura dallo stato dell\'anomalia', () => {
     const [nc] = buildNonConformities([], [makeAnomaly({ status: 'chiusa' })], []);
     expect(isNonConformityOpen(nc)).toBe(false);
+  });
+});
+
+describe('deriveAllergensFromIngredients', () => {
+  const materials = [
+    { nome: 'Farina', allergeni: ['glutine'] },
+    { nome: 'Latte', allergeni: ['latte'] },
+    { nome: 'Burro', allergeni: ['latte'] },
+    { nome: 'Sale', allergeni: null },
+  ];
+
+  it('unisce gli allergeni degli ingredienti riconosciuti (senza duplicati, ordinati)', () => {
+    expect(deriveAllergensFromIngredients(['Farina', 'Latte', 'Burro'], materials)).toEqual(['glutine', 'latte']);
+  });
+
+  it('confronta le denominazioni ignorando spazi e maiuscole', () => {
+    expect(deriveAllergensFromIngredients(['  farina '], materials)).toEqual(['glutine']);
+  });
+
+  it('ignora ingredienti non tracciati o senza allergeni', () => {
+    expect(deriveAllergensFromIngredients(['Sale', 'Spezie'], materials)).toEqual([]);
+  });
+
+  it('restituisce un elenco vuoto quando non ci sono ingredienti', () => {
+    expect(deriveAllergensFromIngredients([], materials)).toEqual([]);
   });
 });
 

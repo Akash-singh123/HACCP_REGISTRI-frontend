@@ -45,6 +45,7 @@ const Semilavorati = lazy(() => import('@/components/Semilavorati'));
 const Cruscotto = lazy(() => import('@/components/Cruscotto'));
 const IncomingFoods = lazy(() => import('@/components/IncomingFoods'));
 const Fornitori = lazy(() => import('@/components/Fornitori'));
+const NonConformita = lazy(() => import('@/components/NonConformita'));
 const Abbattimenti = lazy(() => import('@/components/Abbattimenti'));
 const PianoSanificazione = lazy(() => import('@/components/PianoSanificazione'));
 const OsaSignature = lazy(() => import('@/components/OsaSignature'));
@@ -71,7 +72,7 @@ import { startAutoRegisterScheduler } from '@/lib/autoRegisters';
 import { cn } from '@/lib/utils';
 import { toast } from 'sonner';
 
-type TabKey = 'cruscotto' | 'daily' | 'auto' | 'archive' | 'ingresso' | 'fornitori' | 'sanificazione' | 'cloud' | 'semilavorati' | 'abbattimenti' | 'firma-osa' | 'allergeni' | 'tracciabilita' | 'ispezione' | 'manuale' | 'infestanti' | 'sedi' | 'stampanti' | 'squadra' | 'abbonamento';
+type TabKey = 'cruscotto' | 'daily' | 'auto' | 'archive' | 'ingresso' | 'fornitori' | 'nonconformita' | 'sanificazione' | 'cloud' | 'semilavorati' | 'abbattimenti' | 'firma-osa' | 'allergeni' | 'tracciabilita' | 'ispezione' | 'manuale' | 'infestanti' | 'sedi' | 'stampanti' | 'squadra' | 'abbonamento';
 
 type TabGroup = 'operativo' | 'gestione' | 'archivio' | 'sistema';
 
@@ -101,6 +102,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'firma-osa', label: 'Firma OSA', short: 'Firma OSA', description: "Apponi la firma dell'operatore OSA.", icon: Signature, group: 'operativo', accent: AREA.sanificazione },
   { key: 'ingresso', label: 'Alimenti in Ingresso', short: 'Ingresso', description: 'Registra gli alimenti con lotto, fornitore e scadenza.', icon: PackagePlus, group: 'gestione', accent: AREA.traceability },
   { key: 'fornitori', label: 'Anagrafica Fornitori', short: 'Fornitori', description: 'Fornitori con contatti e referenti per la tracciabilità di filiera.', icon: Building2, group: 'gestione', accent: AREA.traceability },
+  { key: 'nonconformita', label: 'Registro Non Conformità', short: 'Non conformità', description: 'Non conformità con azione correttiva e verifica di efficacia.', icon: ShieldAlert, group: 'gestione', accent: AREA.pest },
   { key: 'semilavorati', label: 'Prodotti Semilavorati', short: 'Semilavorati', description: 'Prodotti, categorie e lotti di produzione.', icon: ChefHat, group: 'gestione', accent: AREA.semilavorati },
   { key: 'abbattimenti', label: 'Abbattimenti Termici', short: 'Abbattimenti', description: 'Registro del raffreddamento rapido con esito di conformità.', icon: Snowflake, group: 'gestione', accent: AREA.temperature },
   { key: 'sanificazione', label: 'Piano di Sanificazione', short: 'Sanificazione', description: 'Attività di pulizia e sanificazione con frequenze e checklist.', icon: Sparkles, group: 'gestione', accent: AREA.sanificazione },
@@ -406,6 +408,8 @@ export default function HaccpDashboard() {
         return <IncomingFoods focusId={focusTarget?.id ?? null} focusNonce={focusTarget?.nonce ?? 0} />;
       case 'fornitori':
         return <Fornitori />;
+      case 'nonconformita':
+        return <NonConformita />;
       case 'cloud':
         return <DocumentsArchive />;
       case 'semilavorati':

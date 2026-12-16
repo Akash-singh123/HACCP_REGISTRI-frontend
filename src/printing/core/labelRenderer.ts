@@ -72,7 +72,9 @@ export function buildLabelDocument(payload: LabelPayload, format: ResolvedLabelF
   const gap = qrSize > 0 ? Math.max(innerW * 0.03, 1) : 0;
   const infoW = Math.max(innerW - qrSize - gap, 10);
 
-  const lines: string[] = [`Prodotto: ${formatDateIt(payload.dataProduzione)}`];
+  // La riga riportava erroneamente il nome del prodotto con la data: qui il
+  // nome è già l'elemento dominante in alto, quindi va indicata la PRODUZIONE.
+  const lines: string[] = [`Produzione: ${formatDateIt(payload.dataProduzione)}`];
   if (payload.preparatoIl) lines.push(`Preparato: ${payload.preparatoIl}`);
   lines.push(`Scadenza: ${formatDateIt(payload.dataScadenza)}`);
   lines.push(`Lotto: ${payload.lottoProdotto || '—'}`);

@@ -10,8 +10,45 @@ import {
   optionalLocationId,
   type LocationLite,
 } from '../_shared/locations.ts';
+import { sanitizeAllergens } from '../_shared/allergens.ts';
 
 const MAX_NOTES = 2000;
+
+/**
+ * Verifica l'ordine cronologico di due date ISO (YYYY-MM-DD).
+ * Ritorna `true` se una delle due è assente o se `later` NON precede `earlier`.
+ * Il confronto lessicografico è corretto per date in formato ISO.
+ * Serve a impedire registrazioni incoerenti (es. scadenza prima della
+ * produzione), come richiesto dalla correttezza delle registrazioni di
+ * autocontrollo (Reg. CE 852/2004, art. 5).
+ */
+function isDateOrderValid(earlier: unknown, later: unknown): boolean {
+  const a = earlier ? String(earlier).slice(0, 10) : '';
+  const b = later ? String(later).slice(0, 10) : '';
+  if (!a || !b) return true;
+  return b >= a;
+}
+
+/** Legge un UUID valido da un valore arbitrario, altrimenti `null`. */
+function readUuid(value: unknown): string | null {
+  const s = typeof value === 'string' ? value.trim() : '';
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s) ? s : null;
+}
+
+/**
+ * Nome visualizzato dell'operatore, usato per l'attribuzione delle firme
+ * (audit D8). È uno SNAPSHOT al momento della registrazione: se l'utente cambia
+ * in seguito il nome del profilo, il registro storico resta attribuito a chi lo
+ * ha realmente firmato. Ripiega sull'email se i metadati non hanno un nome.
+ */
+function actorName(user: GuardContext['user']): string | null {
+  const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const candidate =
+    (meta.full_name as string) ?? (meta.name as string) ?? (meta.display_name as string) ?? null;
+  const name = String(candidate ?? user.email ?? '').trim();
+  return name ? name.slice(0, 200) : null;
+}
+
 
 async function assertFeature(ctx: GuardContext, feature: string): Promise<void> {
   const { data, error } = await ctx.admin
@@ -61,7 +98,16 @@ interface RecordRow {
   signature: string | null;
   created_at: string;
   updated_at: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  signed_by: string | null;
+  signed_by_name: string | null;
+  signed_at: string | null;
 }
+
+/** Colonne lette/scritte per il registro giornaliero (evita stringhe divergenti). */
+const RECORD_COLUMNS =
+  'record_date, location_id, temperatures, cleaning, cleaning_plan, notes, signature, created_at, updated_at, created_by, updated_by, signed_by, signed_by_name, signed_at';
 
 function mapRecord(r: RecordRow) {
   return {
@@ -76,8 +122,63 @@ function mapRecord(r: RecordRow) {
     cleaningPlan: Array.isArray(r.cleaning_plan) ? r.cleaning_plan : [],
     notes: r.notes ?? '',
     signature: r.signature ?? '',
+    // Attribuzione all'operatore (audit D8): conferma elettronica collegata
+    // all'account, NON firma elettronica qualificata (eIDAS).
+    createdBy: r.created_by ?? null,
+    updatedBy: r.updated_by ?? null,
+    signedBy: r.signed_by ?? null,
+    signedByName: r.signed_by_name ?? null,
+    signedAt: r.signed_at ?? null,
     createdAt: r.created_at,
     updatedAt: r.updated_at ?? r.created_at,
+  };
+}
+
+/** Riga del versionario dei registri (snapshot precedente a modifica/delete). */
+interface VersionRow {
+  id: string;
+  record_date: string;
+  location_id: string | null;
+  change_kind: string;
+  changed_by: string | null;
+  version_at: string;
+  temperatures: unknown;
+  cleaning: unknown;
+  cleaning_plan: unknown;
+  notes: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  signed_by: string | null;
+  signed_by_name: string | null;
+  signed_at: string | null;
+  record_created_at: string | null;
+  record_updated_at: string | null;
+}
+
+/** Colonne lette per la cronologia dei registri (senza la firma base64). */
+const VERSION_COLUMNS =
+  'id, record_date, location_id, change_kind, changed_by, version_at, temperatures, cleaning, cleaning_plan, notes, created_by, updated_by, signed_by, signed_by_name, signed_at, record_created_at, record_updated_at';
+
+function mapVersion(r: VersionRow) {
+  return {
+    id: r.id,
+    date: r.record_date,
+    locationId: r.location_id,
+    // 'update' = sovrascrittura di un registro esistente; 'delete' = rimozione.
+    changeKind: r.change_kind === 'delete' ? 'delete' : 'update',
+    changedBy: r.changed_by ?? null,
+    versionAt: r.version_at,
+    temperatures: r.temperatures,
+    cleaning: r.cleaning,
+    cleaningPlan: Array.isArray(r.cleaning_plan) ? r.cleaning_plan : [],
+    notes: r.notes ?? '',
+    createdBy: r.created_by ?? null,
+    updatedBy: r.updated_by ?? null,
+    signedBy: r.signed_by ?? null,
+    signedByName: r.signed_by_name ?? null,
+    signedAt: r.signed_at ?? null,
+    createdAt: r.record_created_at,
+    updatedAt: r.record_updated_at ?? r.record_created_at,
   };
 }
 
@@ -243,12 +344,15 @@ async function bulkUpsertRecords(ctx: GuardContext, list: Record<string, unknown
   const locations = await loadLocations(ctx);
 
   const now = new Date().toISOString();
+  const actor = ctx.user.id;
+  const signer = actorName(ctx.user);
   const rows: Record<string, unknown>[] = [];
   for (const item of list) {
     const date = String(item.date ?? '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
       throw new HttpError(400, `Data non valida: ${date}`, 'bad_date');
     }
+    const signature = item.signature ? String(item.signature) : null;
     rows.push({
       company_id: ctx.companyId,
       location_id: pickLocationId(locations, item.locationId),
@@ -259,7 +363,10 @@ async function bulkUpsertRecords(ctx: GuardContext, list: Record<string, unknown
       cleaning: item.cleaning ?? null,
       cleaning_plan: readCleaningChecks(item.cleaningPlan),
       notes: item.notes ? String(item.notes).slice(0, MAX_NOTES) : null,
-      signature: item.signature ? String(item.signature) : null,
+      signature,
+      // Attribuzione all'operatore (audit D8).
+      updated_by: actor,
+      ...(signature ? { signed_by: actor, signed_by_name: signer, signed_at: now } : {}),
       updated_at: now,
     });
   }
@@ -269,6 +376,120 @@ async function bulkUpsertRecords(ctx: GuardContext, list: Record<string, unknown
     .upsert(rows, { onConflict: 'company_id,location_id,record_date' });
   if (error) throw new HttpError(500, 'Errore salvataggio registri', 'db_error');
   return rows.length;
+}
+
+/** Ingrediente risolto verso un lotto di materia prima esistente. */
+interface IngredientLink {
+  name: string;
+  lot: string | null;
+  /** Id del lotto di materia prima collegato (NULL se non tracciato). */
+  foodId: string | null;
+}
+
+/**
+ * Valida e risolve gli ingredienti di una produzione verso i lotti di materia
+ * prima registrati dall'azienda (audit D2). Un lotto indicato ma inesistente
+ * interrompe la registrazione con `400 unknown_ingredient_lot`: senza questo
+ * controllo un semilavorato potrebbe riferirsi a una materia prima mai
+ * registrata, spezzando la catena di rintracciabilità (Reg. CE 178/2002,
+ * art. 18). Gli ingredienti senza lotto (es. acqua) restano collegati solo per
+ * nome.
+ */
+async function resolveIngredientLinks(
+  ctx: GuardContext,
+  ingredienti: unknown[]
+): Promise<IngredientLink[]> {
+  const links: IngredientLink[] = [];
+  for (const raw of ingredienti) {
+    const ing = (raw ?? {}) as Record<string, unknown>;
+    const name = String(ing.nome ?? '').trim();
+    if (!name) continue;
+    const lot = String(ing.lotto ?? '').trim();
+    if (!lot) {
+      links.push({ name: name.slice(0, 200), lot: null, foodId: null });
+      continue;
+    }
+    const { data, error } = await ctx.admin
+      .from('incoming_foods')
+      .select('id')
+      .eq('company_id', ctx.companyId)
+      .eq('name', name)
+      .eq('lot', lot)
+      .limit(1)
+      .maybeSingle();
+    if (error) throw new HttpError(500, 'Errore verifica ingredienti', 'db_error');
+    if (!data) {
+      throw new HttpError(
+        400,
+        `Lotto "${lot}" non registrato per "${name}"`,
+        'unknown_ingredient_lot',
+      );
+    }
+    links.push({ name: name.slice(0, 200), lot: lot.slice(0, 120), foodId: data.id as string });
+  }
+  return links;
+}
+
+/**
+ * Inserisce il lotto garantendo l'unicità di `(azienda, sede, lotto)`.
+ *
+ * Se il lotto richiesto è già occupato da un'ALTRA produzione, riprova con un
+ * suffisso progressivo (`LOTTO2`, `LOTTO3`, ...). L'indice unico del database
+ * garantisce che due scritture concorrenti non ottengano mai lo stesso lotto:
+ * è così risolto il rischio che due produzioni distinte collassino in un unico
+ * lotto (Reg. CE 178/2002, art. 18).
+ *
+ * Un conflitto sulla CHIAVE DI REGISTRAZIONE (richiesta concorrente della
+ * STESSA produzione) restituisce invece la riga già presente, mantenendo
+ * l'idempotenza del replay.
+ */
+async function insertBatchWithUniqueLot(
+  ctx: GuardContext,
+  base: Record<string, unknown>,
+  lotRequested: string,
+  registrationKey: string
+): Promise<{ data: BatchRow | null; error: unknown }> {
+  const MAX_ATTEMPTS = 50;
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    // Ai tentativi successivi verifica se la STESSA produzione (stessa chiave)
+    // è nel frattempo comparsa: in tal caso è quella la riga da restituire.
+    if (attempt > 0) {
+      const { data: concurrent } = await ctx.admin
+        .from('semi_product_batches')
+        .select(BATCH_COLUMNS)
+        .eq('company_id', ctx.companyId)
+        .eq('registration_key', registrationKey)
+        .maybeSingle();
+      if (concurrent) return { data: concurrent as BatchRow, error: null };
+    }
+
+    const lot = attempt === 0 ? lotRequested : `${lotRequested}${attempt + 1}`;
+    const { data, error } = await ctx.admin
+      .from('semi_product_batches')
+      .insert({ ...base, lot })
+      .select(BATCH_COLUMNS)
+      .single();
+    if (!error && data) return { data: data as BatchRow, error: null };
+
+    const code = (error as { code?: string } | null)?.code;
+    const message = String((error as { message?: string } | null)?.message ?? '');
+    if (code === '23505') {
+      // Chiave di registrazione duplicata: recupera la riga concorrente.
+      if (message.includes('regkey') || message.includes('registration_key')) {
+        const { data: existing } = await ctx.admin
+          .from('semi_product_batches')
+          .select(BATCH_COLUMNS)
+          .eq('company_id', ctx.companyId)
+          .eq('registration_key', registrationKey)
+          .maybeSingle();
+        if (existing) return { data: existing as BatchRow, error: null };
+      }
+      // Lotto duplicato: prova il suffisso successivo.
+      continue;
+    }
+    return { data: null, error };
+  }
+  return { data: null, error: new Error('Impossibile assegnare un lotto univoco') };
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -472,16 +693,24 @@ function readCleaningFrequency(value: unknown): CleaningFrequency {
  * Legge e normalizza l'esito della checklist guidata salvato nel registro.
  * Accetta solo un array di voci con i campi attesi: il dispositivo non può
  * iniettare dati arbitrari nel jsonb del registro.
+ * `justification` documenta la motivazione di un'attività non eseguita (D5) e
+ * viene valorizzata solo in quel caso.
  */
-function readCleaningChecks(value: unknown): Array<{ itemId: string; area: string; activity: string; done: boolean }> | null {
+function readCleaningChecks(
+  value: unknown,
+): Array<{ itemId: string; area: string; activity: string; done: boolean; justification: string | null }> | null {
   if (!Array.isArray(value)) return null;
   const items = value.slice(0, 500).map((raw) => {
     const r = (raw ?? {}) as Record<string, unknown>;
+    const done = r.done === true;
+    const justification = String(r.justification ?? '').trim().slice(0, 300);
     return {
       itemId: String(r.itemId ?? '').slice(0, 64),
       area: String(r.area ?? '').slice(0, 120),
       activity: String(r.activity ?? '').slice(0, 200),
-      done: r.done === true,
+      done,
+      // La motivazione ha senso solo per un'attività non eseguita.
+      justification: !done && justification ? justification : null,
     };
   });
   return items;
@@ -519,6 +748,176 @@ function mapLocation(r: LocationRow) {
   };
 }
 
+// ─────────────────────────────────────────────────────────────────────────
+// NON CONFORMITÀ E AZIONI CORRETTIVE (audit D4/B8)
+// Registro centrale: una temperatura fuori limite o una sanificazione non
+// eseguita genera una voce strutturata con azione correttiva e verifica di
+// efficacia (Reg. CE 852/2004, art. 5; Reg. UE 2021/382). La generazione
+// automatica è idempotente grazie a (sede, origine, riferimento).
+// ─────────────────────────────────────────────────────────────────────────
+
+const NC_COLUMNS =
+  'id, location_id, source, severity, title, description, detected_on, status, corrective_action, verification, source_ref, created_by, updated_by, closed_by, closed_at, created_at, updated_at';
+
+const NC_SOURCES = ['temperature', 'cleaning', 'expiry', 'allergen', 'receiving', 'blast', 'pest', 'manual'] as const;
+const NC_SEVERITIES = ['low', 'medium', 'high'] as const;
+const NC_STATUSES = ['open', 'in_progress', 'closed'] as const;
+
+type NcSource = (typeof NC_SOURCES)[number];
+type NcSeverity = (typeof NC_SEVERITIES)[number];
+type NcStatus = (typeof NC_STATUSES)[number];
+
+interface NcRow {
+  id: string;
+  location_id: string | null;
+  source: string;
+  severity: string;
+  title: string;
+  description: string | null;
+  detected_on: string | null;
+  status: string;
+  corrective_action: string | null;
+  verification: string | null;
+  source_ref: string | null;
+  created_by: string | null;
+  updated_by: string | null;
+  closed_by: string | null;
+  closed_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+function mapNc(r: NcRow) {
+  return {
+    id: r.id,
+    locationId: r.location_id,
+    source: r.source,
+    severity: r.severity,
+    title: r.title,
+    description: r.description ?? '',
+    detectedOn: r.detected_on,
+    status: r.status,
+    correctiveAction: r.corrective_action ?? '',
+    verification: r.verification ?? '',
+    sourceRef: r.source_ref,
+    createdBy: r.created_by,
+    updatedBy: r.updated_by,
+    closedBy: r.closed_by,
+    closedAt: r.closed_at,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  };
+}
+
+/** Normalizza l'origine dell'evento; sconosciuta -> 'manual'. */
+function readSource(value: unknown): NcSource {
+  const s = String(value ?? '').trim().toLowerCase();
+  return (NC_SOURCES as readonly string[]).includes(s) ? (s as NcSource) : 'manual';
+}
+
+/** Normalizza la gravità; sconosciuta -> 'medium'. */
+function readSeverity(value: unknown): NcSeverity {
+  const s = String(value ?? '').trim().toLowerCase();
+  return (NC_SEVERITIES as readonly string[]).includes(s) ? (s as NcSeverity) : 'medium';
+}
+
+/** Normalizza lo stato; sconosciuto -> 'open'. */
+function readStatus(value: unknown): NcStatus {
+  const s = String(value ?? '').trim().toLowerCase();
+  return (NC_STATUSES as readonly string[]).includes(s) ? (s as NcStatus) : 'open';
+}
+
+/** Data ISO (YYYY-MM-DD) valida o null. */
+function readIsoDate(value: unknown): string | null {
+  const s = String(value ?? '').trim().slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
+}
+
+// ── Controllo ricevimento merci (audit D3 / B7) ────────────────────────────
+
+const RECEIVING_OUTCOMES = ['accettato', 'accettato_con_riserva', 'respinto'] as const;
+type ReceivingOutcome = (typeof RECEIVING_OUTCOMES)[number];
+
+/** Normalizza l'esito del controllo di ricevimento; assente/non valido -> null. */
+function readReceivingOutcome(value: unknown): ReceivingOutcome | null {
+  const s = String(value ?? '').trim().toLowerCase();
+  return (RECEIVING_OUTCOMES as readonly string[]).includes(s) ? (s as ReceivingOutcome) : null;
+}
+
+/** Riga materia prima rilevante per la non conformità di ricevimento. */
+interface ReceivingFoodRow {
+  id: string;
+  location_id: string | null;
+  name: string;
+  lot: string | null;
+  supplier: string | null;
+  purchase_date: string | null;
+}
+
+/**
+ * Crea o aggiorna la non conformità collegata a un ricevimento NON conforme
+ * (accettato con riserva / respinto), secondo il Reg. (CE) 852/2004, art. 5.
+ * Idempotente su (azienda, origine, riferimento): una voce già CHIUSA non
+ * viene riaperta, così la cronologia resta immutabile.
+ */
+async function syncReceivingNonconformity(
+  ctx: GuardContext,
+  food: ReceivingFoodRow,
+  outcome: ReceivingOutcome,
+  extra: { temp: number | null; intact: boolean | null; notes: string | null },
+): Promise<void> {
+  if (outcome === 'accettato') return;
+
+  const severity: NcSeverity = outcome === 'respinto' ? 'high' : 'medium';
+  const label = outcome === 'respinto' ? 'Ricevimento respinto' : 'Ricevimento accettato con riserva';
+  const title = `${label} – ${food.name}`.slice(0, 200);
+  const details: string[] = [];
+  if (food.lot) details.push(`Lotto ${food.lot}`);
+  if (food.supplier) details.push(`Fornitore ${food.supplier}`);
+  if (extra.temp !== null) details.push(`Temperatura di trasporto ${extra.temp} °C`);
+  if (extra.intact === false) details.push('Confezione o mezzo di trasporto non integro');
+  if (extra.notes) details.push(extra.notes);
+  const description = details.join('. ').slice(0, MAX_NOTES) || null;
+  const sourceRef = `incoming:${food.id}`;
+  const detectedOn = readIsoDate(food.purchase_date) ?? readIsoDate(new Date().toISOString());
+  const actor = ctx.user.id;
+
+  const { data: existing, error: findErr } = await ctx.admin
+    .from('nonconformities')
+    .select('id, status')
+    .eq('company_id', ctx.companyId)
+    .eq('source', 'receiving')
+    .eq('source_ref', sourceRef)
+    .maybeSingle();
+  if (findErr) throw new HttpError(500, 'Errore verifica non conformità', 'db_error');
+
+  if (existing) {
+    if ((existing as { status: string }).status === 'closed') return;
+    const { error } = await ctx.admin
+      .from('nonconformities')
+      .update({ severity, title, description, detected_on: detectedOn, updated_by: actor })
+      .eq('company_id', ctx.companyId)
+      .eq('id', (existing as { id: string }).id);
+    if (error) throw new HttpError(500, 'Errore aggiornamento non conformità', 'db_error');
+    return;
+  }
+
+  const { error: insertErr } = await ctx.admin.from('nonconformities').insert({
+    company_id: ctx.companyId,
+    location_id: food.location_id,
+    source: 'receiving',
+    severity,
+    title,
+    description,
+    detected_on: detectedOn,
+    status: 'open',
+    source_ref: sourceRef,
+    created_by: actor,
+    updated_by: actor,
+  });
+  if (insertErr) throw new HttpError(500, 'Errore generazione non conformità', 'db_error');
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
@@ -544,13 +943,33 @@ Deno.serve(async (req: Request) => {
         const locationId = await resolveLocationId(ctx, body.locationId);
         const { data, error } = await ctx.admin
           .from('haccp_records')
-          .select('record_date, location_id, temperatures, cleaning, cleaning_plan, notes, signature, created_at, updated_at')
+          .select(RECORD_COLUMNS)
           .eq('company_id', ctx.companyId)
           .eq('location_id', locationId)
           .not('record_date', 'is', null)
           .order('record_date', { ascending: true });
         if (error) throw new HttpError(500, 'Errore lettura registri', 'db_error');
         return json({ records: (data ?? []).map((r) => mapRecord(r as RecordRow)) });
+      }
+
+      // Cronologia (versioning) dei registri: gli snapshot precedenti a ogni
+      // modifica o eliminazione, così da rendere tracciabili le correzioni.
+      case 'records.versions': {
+        await assertFeature(ctx, 'haccp');
+        const locationId = await resolveLocationId(ctx, body.locationId);
+        const limit = Math.min(Math.max(Number(body.limit) || 100, 1), 500);
+        let query = ctx.admin
+          .from('haccp_record_versions')
+          .select(VERSION_COLUMNS)
+          .eq('company_id', ctx.companyId)
+          .eq('location_id', locationId);
+        const date = typeof body.date === 'string' ? body.date.trim() : '';
+        if (/^\d{4}-\d{2}-\d{2}$/.test(date)) query = query.eq('record_date', date);
+        const { data, error } = await query
+          .order('version_at', { ascending: false })
+          .limit(limit);
+        if (error) throw new HttpError(500, 'Errore lettura storico registri', 'db_error');
+        return json({ versions: (data ?? []).map((r) => mapVersion(r as VersionRow)) });
       }
 
       case 'records.upsert': {
@@ -564,6 +983,8 @@ Deno.serve(async (req: Request) => {
         const notes = body.notes === undefined ? null : String(body.notes).slice(0, MAX_NOTES);
         const signature = body.signature ? String(body.signature) : null;
         const locationId = await resolveLocationId(ctx, body.locationId);
+        const now = new Date().toISOString();
+        const actor = ctx.user.id;
 
         const { data, error } = await ctx.admin
           .from('haccp_records')
@@ -579,11 +1000,17 @@ Deno.serve(async (req: Request) => {
               cleaning_plan: readCleaningChecks(body.cleaningPlan),
               notes,
               signature,
-              updated_at: new Date().toISOString(),
+              // Attribuzione all'operatore (audit D8): chi ha scritto e, se
+              // presente, chi ha firmato. `created_by` è gestito dal trigger DB.
+              updated_by: actor,
+              ...(signature
+                ? { signed_by: actor, signed_by_name: actorName(ctx.user), signed_at: now }
+                : {}),
+              updated_at: now,
             },
             { onConflict: 'company_id,location_id,record_date' }
           )
-          .select('record_date, location_id, temperatures, cleaning, cleaning_plan, notes, signature, created_at, updated_at')
+          .select(RECORD_COLUMNS)
           .single();
         if (error) throw new HttpError(500, 'Errore salvataggio registro', 'db_error');
         await audit(ctx, 'record.upsert', 'haccp_records', date);
@@ -817,7 +1244,7 @@ Deno.serve(async (req: Request) => {
         const locationId = await resolveLocationId(ctx, body.locationId);
         const { data, error } = await ctx.admin
           .from('incoming_foods')
-          .select('id, name, lot, purchase_date, expiry_date, supplier, quantity_initial, quantity_remaining, unit, category, status, archived_at, discarded_at, created_at')
+          .select('id, name, lot, purchase_date, expiry_date, supplier, quantity_initial, quantity_remaining, unit, category, status, archived_at, discarded_at, created_at, allergens, receiving_temp, receiving_intact, receiving_outcome, receiving_notes')
           .eq('company_id', ctx.companyId)
           .eq('location_id', locationId)
           .order('purchase_date', { ascending: true });
@@ -837,6 +1264,11 @@ Deno.serve(async (req: Request) => {
             stato: (r.status ?? 'active') as 'active' | 'archived' | 'discarded',
             archiviatoIl: r.archived_at ?? null,
             scartatoIl: r.discarded_at ?? null,
+            allergeni: Array.isArray(r.allergens) ? r.allergens : [],
+            receivingTemp: r.receiving_temp ?? null,
+            receivingIntact: r.receiving_intact ?? null,
+            receivingOutcome: r.receiving_outcome ?? null,
+            receivingNotes: r.receiving_notes ?? '',
             createdAt: r.created_at ? new Date(r.created_at).getTime() : 0,
           })),
         });
@@ -847,6 +1279,14 @@ Deno.serve(async (req: Request) => {
         requireWrite(ctx);
         const nome = String(body.nome ?? '').trim();
         if (!nome) throw new HttpError(400, 'Il nome è obbligatorio', 'bad_name');
+        // Coerenza cronologica: la scadenza non può precedere l'acquisto.
+        if (!isDateOrderValid(body.dataAcquisto, body.dataScadenza)) {
+          throw new HttpError(
+            400,
+            'La data di scadenza non può precedere la data di acquisto',
+            'bad_dates',
+          );
+        }
 
         const numOrNull = (v: unknown): number | null => {
           if (v === null || v === undefined || v === '') return null;
@@ -856,6 +1296,18 @@ Deno.serve(async (req: Request) => {
 
         const quantita = numOrNull(body.quantita);
         const quantitaResidua = numOrNull(body.quantitaResidua);
+
+        // Controllo di ricevimento (audit D3): esito, temperatura di trasporto,
+        // integrità e note. Se valorizzato, registra chi ha effettuato il check.
+        const receivingOutcome = readReceivingOutcome(body.receivingOutcome);
+        const receivingTemp = numOrNull(body.receivingTemp);
+        const receivingIntact = typeof body.receivingIntact === 'boolean' ? body.receivingIntact : null;
+        const receivingNotes = body.receivingNotes ? String(body.receivingNotes).slice(0, MAX_NOTES) : null;
+
+        // Allergeni della materia prima (audit D6): alimentano la derivazione
+        // automatica degli allergeni delle preparazioni. Se il campo non è
+        // inviato (client storici), gli allergeni esistenti restano invariati.
+        const hasAllergens = Array.isArray(body.allergeni);
 
         const payload: Record<string, unknown> = {
           company_id: ctx.companyId,
@@ -869,8 +1321,15 @@ Deno.serve(async (req: Request) => {
           quantity_remaining: quantitaResidua ?? quantita,
           unit: body.unita ? String(body.unita).slice(0, 20) : null,
           category: body.categoria ? String(body.categoria).slice(0, 80) : null,
+          receiving_outcome: receivingOutcome,
+          receiving_temp: receivingTemp,
+          receiving_intact: receivingIntact,
+          receiving_notes: receivingNotes,
+          receiving_checked_at: receivingOutcome ? new Date().toISOString() : null,
+          receiving_checked_by: receivingOutcome ? ctx.user.id : null,
           updated_at: new Date().toISOString(),
         };
+        if (hasAllergens) payload.allergens = sanitizeAllergens(body.allergeni);
 
         const stato = String(body.stato ?? '');
         if (stato === 'active' || stato === 'archived' || stato === 'discarded') {
@@ -885,11 +1344,18 @@ Deno.serve(async (req: Request) => {
             .update(payload)
             .eq('id', String(body.id))
             .eq('company_id', ctx.companyId)
-            .select('id')
+            .select('id, location_id, name, lot, supplier, purchase_date')
             .maybeSingle();
           if (error) throw new HttpError(500, 'Errore aggiornamento', 'db_error');
           if (!data) throw new HttpError(404, 'Voce non trovata', 'not_found');
           await audit(ctx, 'incoming.update', 'incoming_foods', String(body.id));
+          if (receivingOutcome) {
+            await syncReceivingNonconformity(ctx, data as ReceivingFoodRow, receivingOutcome, {
+              temp: receivingTemp,
+              intact: receivingIntact,
+              notes: receivingNotes,
+            });
+          }
           return json({ id: data.id });
         }
 
@@ -897,10 +1363,17 @@ Deno.serve(async (req: Request) => {
         const { data, error } = await ctx.admin
           .from('incoming_foods')
           .insert({ ...payload, location_id: locationId })
-          .select('id')
+          .select('id, location_id, name, lot, supplier, purchase_date')
           .single();
         if (error) throw new HttpError(500, 'Errore creazione', 'db_error');
         await audit(ctx, 'incoming.create', 'incoming_foods', data.id);
+        if (receivingOutcome) {
+          await syncReceivingNonconformity(ctx, data as ReceivingFoodRow, receivingOutcome, {
+            temp: receivingTemp,
+            intact: receivingIntact,
+            notes: receivingNotes,
+          });
+        }
         return json({ id: data.id });
       }
 
@@ -944,18 +1417,36 @@ Deno.serve(async (req: Request) => {
         return json({ id: voce.id, stato });
       }
 
+      // Il comando di eliminazione NON cancella la riga: la degrada ad
+      // ARCHIVIAZIONE logica (status='archived'). L'immutabilità e la
+      // rintracciabilità della materia prima sono richieste dal Reg. (CE)
+      // 178/2002, art. 18: la scorta esce dalle viste operative ma resta
+      // consultabile nello storico.
       case 'incoming.delete': {
         await assertFeature(ctx, 'allergeni');
         requireWrite(ctx);
         const id = String(body.id ?? '');
-        const { error } = await ctx.admin
+        if (!id) throw new HttpError(400, 'Voce non specificata', 'bad_id');
+        const now = new Date().toISOString();
+        const { data, error } = await ctx.admin
           .from('incoming_foods')
-          .delete()
+          .update({ status: 'archived', archived_at: now, updated_at: now })
           .eq('id', id)
-          .eq('company_id', ctx.companyId);
-        if (error) throw new HttpError(500, 'Errore eliminazione', 'db_error');
-        await audit(ctx, 'incoming.delete', 'incoming_foods', id);
-        return json({ ok: true });
+          .eq('company_id', ctx.companyId)
+          .select('id, name, lot')
+          .maybeSingle();
+        if (error) throw new HttpError(500, 'Errore archiviazione', 'db_error');
+        if (!data) throw new HttpError(404, 'Voce non trovata', 'not_found');
+        const voce = data as { id: string; name: string; lot: string | null };
+        await audit(ctx, 'incoming.archive', 'incoming_foods', id, {
+          source: 'user',
+          kind: 'incoming',
+          status: 'archived',
+          reason: 'soft_delete',
+          label: voce.name,
+          lot: voce.lot,
+        });
+        return json({ ok: true, id: voce.id, stato: 'archived' });
       }
 
       // Consumo residuo di una materia prima: riduce `quantity_remaining` senza
@@ -1086,6 +1577,14 @@ Deno.serve(async (req: Request) => {
         const lotto = String(body.lotto ?? '').trim();
         if (!prodotto) throw new HttpError(400, 'Il prodotto è obbligatorio', 'bad_product');
         if (!lotto) throw new HttpError(400, 'Il lotto è obbligatorio', 'bad_lot');
+        // Coerenza cronologica: la scadenza non può precedere la produzione.
+        if (!isDateOrderValid(body.dataProduzione, body.dataScadenza)) {
+          throw new HttpError(
+            400,
+            'La data di scadenza non può precedere la data di produzione',
+            'bad_dates',
+          );
+        }
 
         const numOrNull = (v: unknown): number | null => {
           if (v === null || v === undefined || v === '') return null;
@@ -1096,31 +1595,72 @@ Deno.serve(async (req: Request) => {
         const quantitaResidua = numOrNull(body.quantitaResidua);
 
         const locationId = await resolveLocationId(ctx, body.locationId);
-        const payload: Record<string, unknown> = {
+
+        // Chiave di registrazione STABILE: identifica la PRODUZIONE e rende
+        // idempotente il replay offline (stessa produzione -> stessa riga).
+        // È il client a generarla e a riutilizzarla identica; se assente (client
+        // precedente) ne viene generata una, così ogni richiesta resta una
+        // produzione distinta invece di sovrascrivere un lotto esistente.
+        const registrationKey = readUuid(body.registrationKey) ?? crypto.randomUUID();
+
+        // Replay idempotente: la produzione è già stata registrata.
+        const { data: already, error: alreadyErr } = await ctx.admin
+          .from('semi_product_batches')
+          .select(BATCH_COLUMNS)
+          .eq('company_id', ctx.companyId)
+          .eq('registration_key', registrationKey)
+          .maybeSingle();
+        if (alreadyErr) throw new HttpError(500, 'Errore salvataggio lotto semilavorato', 'db_error');
+        if (already) return json({ item: mapBatch(already as BatchRow) });
+
+        // Validazione ingredienti (audit D2): ogni lotto indicato deve esistere
+        // tra le materie prime dell'azienda. Il client non è attendibile: il
+        // vincolo è imposto qui, non solo nella UI.
+        const ingredienti = Array.isArray(body.ingredienti) ? body.ingredienti : [];
+        const links = await resolveIngredientLinks(ctx, ingredienti);
+
+        const base: Record<string, unknown> = {
           company_id: ctx.companyId,
           location_id: locationId,
           product_name: prodotto.slice(0, 200),
-          lot: lotto.slice(0, 120),
           produced_on: body.dataProduzione ? String(body.dataProduzione) : null,
           expiry_date: body.dataScadenza ? String(body.dataScadenza) : null,
           quantity_initial: quantitaIniziale,
           quantity_remaining: quantitaResidua ?? quantitaIniziale,
           unit: body.unita ? String(body.unita).slice(0, 20) : null,
           category: body.categoria ? String(body.categoria).slice(0, 80) : null,
-          ingredients: Array.isArray(body.ingredienti) ? body.ingredienti : [],
+          ingredients: ingredienti,
           notes: body.note ? String(body.note).slice(0, MAX_NOTES) : null,
+          registration_key: registrationKey,
           updated_at: new Date().toISOString(),
         };
 
-        // Il lotto è unico per azienda E sede: l'upsert è idempotente sulla terna.
-        const { data, error } = await ctx.admin
-          .from('semi_product_batches')
-          .upsert(payload, { onConflict: 'company_id,location_id,lot' })
-          .select(BATCH_COLUMNS)
-          .single();
-        if (error) throw new HttpError(500, 'Errore salvataggio lotto semilavorato', 'db_error');
-        await audit(ctx, 'semi.batch.upsert', 'semi_product_batches', (data as BatchRow).id);
-        return json({ item: mapBatch(data as BatchRow) });
+        // Inserimento con risoluzione ATOMICA delle collisioni di lotto.
+        const { data, error } = await insertBatchWithUniqueLot(
+          ctx,
+          base,
+          lotto.slice(0, 120),
+          registrationKey,
+        );
+        if (error || !data) throw new HttpError(500, 'Errore salvataggio lotto semilavorato', 'db_error');
+        const row = data as BatchRow;
+
+        // Collegamento ingredienti -> lotti di materia prima (audit D2).
+        await ctx.admin.from('semi_batch_ingredients').delete().eq('batch_id', row.id);
+        if (links.length) {
+          await ctx.admin.from('semi_batch_ingredients').insert(
+            links.map((l) => ({
+              company_id: ctx.companyId,
+              batch_id: row.id,
+              ingredient_name: l.name,
+              lot: l.lot,
+              incoming_food_id: l.foodId,
+            })),
+          );
+        }
+
+        await audit(ctx, 'semi.batch.upsert', 'semi_product_batches', row.id);
+        return json({ item: mapBatch(row) });
       }
 
       // Consumo (riduzione quantità residua) e scarto: nessuna cancellazione.
@@ -1891,6 +2431,200 @@ Deno.serve(async (req: Request) => {
         if (error) throw new HttpError(500, 'Errore eliminazione voce del piano', 'db_error');
         await audit(ctx, 'cleaningPlan.delete', 'cleaning_plan_items', id);
         return json({ ok: true });
+      }
+
+      // --------------------------------------------- NON CONFORMITÀ (D4/B8)
+      // Registro centrale delle non conformità e delle azioni correttive.
+      // L'elenco può essere filtrato per sede e per stato.
+      case 'nonconformities.list': {
+        await assertFeature(ctx, 'haccp');
+        const locationId = await optionalLocationId(ctx, body.locationId);
+        const limit = Math.min(Math.max(Number(body.limit) || 200, 1), 500);
+        let query = ctx.admin
+          .from('nonconformities')
+          .select(NC_COLUMNS)
+          .eq('company_id', ctx.companyId);
+        if (locationId) query = query.eq('location_id', locationId);
+        const status = String(body.status ?? '').trim();
+        if ((NC_STATUSES as readonly string[]).includes(status)) query = query.eq('status', status);
+        const { data, error } = await query
+          .order('status', { ascending: true })
+          .order('detected_on', { ascending: false, nullsFirst: false })
+          .order('created_at', { ascending: false })
+          .limit(limit);
+        if (error) throw new HttpError(500, 'Errore lettura non conformità', 'db_error');
+        return json({ items: (data ?? []).map((r) => mapNc(r as NcRow)) });
+      }
+
+      // Creazione/modifica manuale di una non conformità.
+      case 'nonconformities.upsert': {
+        await assertFeature(ctx, 'haccp');
+        requireWrite(ctx);
+
+        const title = String(body.title ?? '').trim().slice(0, 200);
+        if (!title) throw new HttpError(400, 'Il titolo è obbligatorio', 'bad_title');
+
+        const status = readStatus(body.status);
+        const now = new Date().toISOString();
+        const actor = ctx.user.id;
+        const fields = {
+          source: readSource(body.source),
+          severity: readSeverity(body.severity),
+          title,
+          description: body.description ? String(body.description).slice(0, MAX_NOTES) : null,
+          detected_on: readIsoDate(body.detectedOn),
+          status,
+          corrective_action: body.correctiveAction ? String(body.correctiveAction).slice(0, MAX_NOTES) : null,
+          verification: body.verification ? String(body.verification).slice(0, MAX_NOTES) : null,
+          updated_by: actor,
+        };
+
+        if (body.id) {
+          const id = String(body.id);
+          const { data: existing, error: findErr } = await ctx.admin
+            .from('nonconformities')
+            .select('id, status')
+            .eq('company_id', ctx.companyId)
+            .eq('id', id)
+            .maybeSingle();
+          if (findErr) throw new HttpError(500, 'Errore verifica non conformità', 'db_error');
+          if (!existing) throw new HttpError(404, 'Non conformità non trovata', 'not_found');
+
+          const wasClosed = (existing as { status: string }).status === 'closed';
+          const { data, error } = await ctx.admin
+            .from('nonconformities')
+            .update({
+              ...fields,
+              ...(status === 'closed' && !wasClosed ? { closed_by: actor, closed_at: now } : {}),
+              ...(status !== 'closed' ? { closed_by: null, closed_at: null } : {}),
+            })
+            .eq('company_id', ctx.companyId)
+            .eq('id', id)
+            .select(NC_COLUMNS)
+            .single();
+          if (error) throw new HttpError(500, 'Errore aggiornamento non conformità', 'db_error');
+          await audit(ctx, 'nonconformity.update', 'nonconformities', id);
+          return json({ item: mapNc(data as NcRow) });
+        }
+
+        const locationId = await resolveLocationId(ctx, body.locationId);
+        const { data, error } = await ctx.admin
+          .from('nonconformities')
+          .insert({
+            company_id: ctx.companyId,
+            location_id: locationId,
+            ...fields,
+            created_by: actor,
+            ...(status === 'closed' ? { closed_by: actor, closed_at: now } : {}),
+          })
+          .select(NC_COLUMNS)
+          .single();
+        if (error) throw new HttpError(500, 'Errore creazione non conformità', 'db_error');
+        await audit(ctx, 'nonconformity.create', 'nonconformities', (data as NcRow).id);
+        return json({ item: mapNc(data as NcRow) });
+      }
+
+      // Cambio di stato (es. apertura -> in gestione -> chiusa con verifica).
+      case 'nonconformities.setStatus': {
+        await assertFeature(ctx, 'haccp');
+        requireWrite(ctx);
+
+        const id = String(body.id ?? '');
+        if (!id) throw new HttpError(400, 'Non conformità non specificata', 'bad_id');
+        const status = readStatus(body.status);
+        const now = new Date().toISOString();
+        const actor = ctx.user.id;
+
+        const { data, error } = await ctx.admin
+          .from('nonconformities')
+          .update({
+            status,
+            ...(body.correctiveAction !== undefined
+              ? { corrective_action: body.correctiveAction ? String(body.correctiveAction).slice(0, MAX_NOTES) : null }
+              : {}),
+            ...(body.verification !== undefined
+              ? { verification: body.verification ? String(body.verification).slice(0, MAX_NOTES) : null }
+              : {}),
+            updated_by: actor,
+            ...(status === 'closed' ? { closed_by: actor, closed_at: now } : { closed_by: null, closed_at: null }),
+          })
+          .eq('company_id', ctx.companyId)
+          .eq('id', id)
+          .select(NC_COLUMNS)
+          .maybeSingle();
+        if (error) throw new HttpError(500, 'Errore aggiornamento stato', 'db_error');
+        if (!data) throw new HttpError(404, 'Non conformità non trovata', 'not_found');
+        await audit(ctx, 'nonconformity.setStatus', 'nonconformities', id, { status });
+        return json({ item: mapNc(data as NcRow) });
+      }
+
+      case 'nonconformities.delete': {
+        await assertFeature(ctx, 'haccp');
+        requireWrite(ctx, ['owner', 'admin']);
+
+        const id = String(body.id ?? '');
+        if (!id) throw new HttpError(400, 'Non conformità non specificata', 'bad_id');
+
+        const { error } = await ctx.admin
+          .from('nonconformities')
+          .delete()
+          .eq('company_id', ctx.companyId)
+          .eq('id', id);
+        if (error) throw new HttpError(500, 'Errore eliminazione non conformità', 'db_error');
+        await audit(ctx, 'nonconformity.delete', 'nonconformities', id);
+        return json({ ok: true });
+      }
+
+      // Generazione automatica da eventi rilevati (temperature fuori range,
+      // sanificazione non eseguita, lotti in scadenza, ...). Idempotente: una
+      // voce per (sede, origine, riferimento); non riapre quelle già chiuse.
+      case 'nonconformities.syncEvents': {
+        await assertFeature(ctx, 'haccp');
+        requireWrite(ctx);
+
+        const events = Array.isArray(body.events) ? (body.events as Record<string, unknown>[]) : [];
+        const locationId = await resolveLocationId(ctx, body.locationId);
+        const actor = ctx.user.id;
+        let created = 0;
+
+        for (const event of events.slice(0, 200)) {
+          const sourceRef = String(event.sourceRef ?? '').trim().slice(0, 200);
+          const title = String(event.title ?? '').trim().slice(0, 200);
+          if (!sourceRef || !title) continue;
+          const source = readSource(event.source);
+
+          // Idempotenza: se esiste già una voce per (sede, origine, riferimento)
+          // non viene ricreata (né riaperta se chiusa).
+          const { data: existing, error: findErr } = await ctx.admin
+            .from('nonconformities')
+            .select('id')
+            .eq('company_id', ctx.companyId)
+            .eq('location_id', locationId)
+            .eq('source', source)
+            .eq('source_ref', sourceRef)
+            .maybeSingle();
+          if (findErr) throw new HttpError(500, 'Errore verifica non conformità', 'db_error');
+          if (existing) continue;
+
+          const { error: insertErr } = await ctx.admin.from('nonconformities').insert({
+            company_id: ctx.companyId,
+            location_id: locationId,
+            source,
+            severity: readSeverity(event.severity),
+            title,
+            description: event.description ? String(event.description).slice(0, MAX_NOTES) : null,
+            detected_on: readIsoDate(event.detectedOn),
+            status: 'open',
+            source_ref: sourceRef,
+            created_by: actor,
+            updated_by: actor,
+          });
+          if (insertErr) throw new HttpError(500, 'Errore generazione non conformità', 'db_error');
+          created += 1;
+        }
+
+        if (created) await audit(ctx, 'nonconformity.syncEvents', 'nonconformities', String(created));
+        return json({ created });
       }
 
       default:

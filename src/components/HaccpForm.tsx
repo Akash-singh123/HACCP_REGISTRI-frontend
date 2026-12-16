@@ -13,6 +13,7 @@ import EquipmentManager from './EquipmentManager';
 import { CompanyInfo, Equipment, EquipmentKind } from '@/types/haccp';
 import { useCleaningPlanStore } from '@/store/cleaningPlanStore';
 import { useLocationsStore } from '@/store/locationsStore';
+import { useNonconformitiesStore } from '@/store/nonconformitiesStore';
 import { useEquipment } from '@/hooks/useHaccpQueries';
 import type { CleaningFrequency } from '@/lib/api';
 import {
@@ -127,8 +128,13 @@ export const HaccpForm: React.FC<HaccpFormProps> = ({ company, onRecordSaved }) 
   const [isSaving, setIsSaving] = useState(false);
   // Esito della checklist guidata del piano di sanificazione: id voce → completata.
   const [planChecks, setPlanChecks] = useState<Record<string, boolean>>({});
+  // Giustificazione delle attività del piano non eseguite (id voce → motivazione).
+  const [planJustifications, setPlanJustifications] = useState<Record<string, string>>({});
 
   const { items: planItems, load: loadPlan } = useCleaningPlanStore();
+  // Generazione automatica delle non conformità dagli eventi del registro
+  // (temperature fuori range, sanificazione non eseguita) — audit D4/B8.
+  const syncNonconformities = useNonconformitiesStore((s) => s.syncFromRecords);
   // Sede attiva: il registro giornaliero è identificato da (sede, data).
   const activeLocationId = useLocationsStore((s) => s.activeId);
 
@@ -160,6 +166,7 @@ export const HaccpForm: React.FC<HaccpFormProps> = ({ company, onRecordSaved }) 
         // evitando di salvare una giornata con i dati di un'altra.
         const formState = formStateFromRecord(existingRecord);
         setPlanChecks(formState.planChecks);
+        setPlanJustifications(formState.planJustifications);
         setTemperatures(formState.temperatures);
         setCleaning(formState.cleaning);
         setNotes(formState.notes);
@@ -195,7 +202,13 @@ export const HaccpForm: React.FC<HaccpFormProps> = ({ company, onRecordSaved }) 
     () => planItems.filter((item) => isCleaningDueOn(item.frequency, selectedDate)),
     [planItems, selectedDate],
   );
+  // Stato di ogni voce prevista: eseguita / non eseguita con giustificazione /
+  // programmata (non ancora svolta né giustificata). Guida l'indicatore.
   const planCompleted = duePlanItems.filter((item) => planChecks[item.id]).length;
+  const planJustified = duePlanItems.filter(
+    (item) => !planChecks[item.id] && (planJustifications[item.id] ?? '').trim().length > 0,
+  ).length;
+  const planPending = duePlanItems.length - planCompleted - planJustified;
 
   const handleSave = async () => {
     if (!signature) {
@@ -206,12 +219,18 @@ export const HaccpForm: React.FC<HaccpFormProps> = ({ company, onRecordSaved }) 
     const record = createHaccpRecord(selectedDate, signature, company, {
       temperatures,
       cleaning,
-      cleaningPlan: duePlanItems.map((item) => ({
-        itemId: item.id,
-        area: item.area,
-        activity: item.activity,
-        done: !!planChecks[item.id],
-      })),
+      cleaningPlan: duePlanItems.map((item) => {
+        const done = !!planChecks[item.id];
+        const justification = (planJustifications[item.id] ?? '').trim();
+        return {
+          itemId: item.id,
+          area: item.area,
+          activity: item.activity,
+          done,
+          // La motivazione accompagna solo le attività non eseguite (D5).
+          justification: !done && justification ? justification : undefined,
+        };
+      }),
       notes,
     });
 
@@ -224,6 +243,20 @@ export const HaccpForm: React.FC<HaccpFormProps> = ({ company, onRecordSaved }) 
         });
       } else {
         toast.success('Registro salvato con successo');
+        // Genera automaticamente le non conformità dagli eventi del registro
+        // appena salvato (idempotente: nessun duplicato sui salvataggi ripetuti).
+        try {
+          const created = await syncNonconformities([record], equipment);
+          if (created > 0) {
+            toast.info(
+              created === 1
+                ? 'Rilevata 1 non conformità: apri il registro per gestirla'
+                : `Rilevate ${created} non conformità: apri il registro per gestirle`
+            );
+          }
+        } catch (syncError) {
+          console.warn('Generazione automatica delle non conformità non riuscita', syncError);
+        }
       }
       onRecordSaved();
     } catch (e) {
@@ -494,18 +527,29 @@ export const HaccpForm: React.FC<HaccpFormProps> = ({ company, onRecordSaved }) 
                     <p className="text-sm font-semibold">Attività del piano previste oggi</p>
                   </div>
                   {duePlanItems.length > 0 && (
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        'gap-1.5 font-medium',
-                        planCompleted === duePlanItems.length
-                          ? 'border-success/40 bg-success/10 text-success'
-                          : 'border-border bg-muted/50 text-muted-foreground'
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Badge
+                        variant="outline"
+                        className={cn(
+                          'gap-1.5 font-medium',
+                          planCompleted === duePlanItems.length
+                            ? 'border-success/40 bg-success/10 text-success'
+                            : 'border-border bg-muted/50 text-muted-foreground'
+                        )}
+                      >
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        {planCompleted}/{duePlanItems.length} svolte
+                      </Badge>
+                      {planPending > 0 && (
+                        <Badge
+                          variant="outline"
+                          className="gap-1.5 font-medium border-warning/40 bg-warning/10 text-warning"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5" />
+                          {planPending} da completare
+                        </Badge>
                       )}
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      {planCompleted}/{duePlanItems.length} svolte
-                    </Badge>
+                    </div>
                   )}
                 </div>
 
@@ -521,12 +565,18 @@ export const HaccpForm: React.FC<HaccpFormProps> = ({ company, onRecordSaved }) 
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                     {duePlanItems.map((item) => {
                       const checked = !!planChecks[item.id];
+                      const justification = planJustifications[item.id] ?? '';
+                      const justified = !checked && justification.trim().length > 0;
                       return (
                         <div
                           key={item.id}
                           className={cn(
                             'rounded-xl border px-3.5 py-3 transition-colors',
-                            checked ? 'border-success/40 bg-success/[0.06]' : 'border-border bg-card'
+                            checked
+                              ? 'border-success/40 bg-success/[0.06]'
+                              : justified
+                                ? 'border-warning/40 bg-warning/[0.05]'
+                                : 'border-destructive/40 bg-destructive/[0.03]'
                           )}
                         >
                           <div className="flex items-start justify-between gap-3">
@@ -537,15 +587,68 @@ export const HaccpForm: React.FC<HaccpFormProps> = ({ company, onRecordSaved }) 
                             <Switch
                               checked={checked}
                               aria-label={`${item.activity} (${item.area})`}
-                              onCheckedChange={(value) =>
-                                setPlanChecks((prev) => ({ ...prev, [item.id]: value }))
-                              }
+                              onCheckedChange={(value) => {
+                                setPlanChecks((prev) => ({ ...prev, [item.id]: value }));
+                                // Attività svolta: la motivazione non serve più.
+                                if (value) {
+                                  setPlanJustifications((prev) => {
+                                    if (!(item.id in prev)) return prev;
+                                    const next = { ...prev };
+                                    delete next[item.id];
+                                    return next;
+                                  });
+                                }
+                              }}
                             />
                           </div>
+
+                          {!checked && (
+                            <div className="mt-2.5 space-y-1.5">
+                              <Label
+                                htmlFor={`just-${item.id}`}
+                                className="text-xs text-muted-foreground"
+                              >
+                                Non eseguita · giustificazione
+                              </Label>
+                              <Textarea
+                                id={`just-${item.id}`}
+                                rows={2}
+                                value={justification}
+                                placeholder="Motivo del mancato svolgimento (es. area non utilizzata, manutenzione…)"
+                                aria-label={`Giustificazione per ${item.activity} (${item.area})`}
+                                onChange={(e) =>
+                                  setPlanJustifications((prev) => ({
+                                    ...prev,
+                                    [item.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                              {!justified && (
+                                <p className="flex items-center gap-1.5 text-xs text-destructive">
+                                  <AlertTriangle className="h-3.5 w-3.5" />
+                                  Voce programmata: attiva l'interruttore o indica una motivazione.
+                                </p>
+                              )}
+                            </div>
+                          )}
+
                           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
                             <Badge variant="outline" className="border-primary/30 bg-primary/5 text-primary">
                               {FREQUENCY_LABEL[item.frequency]}
                             </Badge>
+                            {checked ? (
+                              <Badge variant="outline" className="border-success/40 bg-success/10 text-success">
+                                Eseguita
+                              </Badge>
+                            ) : justified ? (
+                              <Badge variant="outline" className="border-warning/40 bg-warning/10 text-warning">
+                                Non eseguita
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="border-border bg-muted/50 text-muted-foreground">
+                                Programmata
+                              </Badge>
+                            )}
                             {item.product && (
                               <span>{item.product}{item.dosage ? ` · ${item.dosage}` : ''}</span>
                             )}

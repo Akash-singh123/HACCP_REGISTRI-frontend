@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSemiProductsStore } from '@/store/semiProductsStore';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -54,7 +54,9 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import jsPDF from 'jspdf';
 import { useIncomingFoodsStore, IncomingFood } from '@/store/incomingFoodsStore';
 import { useLocationsStore } from '@/store/locationsStore';
-import { cn } from '@/lib/utils';
+import { ALLERGEN_LIST, type AllergenId } from '@/store/allergenProductsStore';
+import { deriveAllergensFromIngredients } from '@/lib/compliance';
+import { cn, newId } from '@/lib/utils';
 
 const REGISTRY_CSV = 'Registro_Semilavorati.csv';
 const REGISTRY_PDF = 'Registro_Semilavorati_aggiornato.pdf';
@@ -249,6 +251,24 @@ export default function Semilavorati({
   };
 
   const selectedTemplate = useMemo(() => templates.find((t) => t.nome === selectedProduct) || null, [templates, selectedProduct]);
+
+  // Allergeni INTENZIONALI derivati automaticamente dagli ingredienti della
+  // preparazione, incrociando le denominazioni con gli allergeni registrati
+  // sulle materie prime in ingresso (audit D6/B10).
+  const derivedAllergens = useMemo(
+    () => deriveAllergensFromIngredients(
+      selectedTemplate?.ingredienti.map((i) => i.nome) ?? [],
+      incomingItems,
+    ),
+    [selectedTemplate, incomingItems],
+  );
+
+  /** Etichetta breve di un allergene (per i badge). */
+  const allergenLabel = useCallback(
+    (id: string) => ALLERGEN_LIST.find((a) => a.id === id)?.breve ?? id,
+    [],
+  );
+
   const filteredTemplates = useMemo(() => {
     if (!selectedCategory) return templates;
     return templates.filter((t) => (t.categoria || SYSTEM_CATEGORY) === selectedCategory);
@@ -821,23 +841,24 @@ export default function Semilavorati({
 
       const prodDate = formatDate(values.data_produzione);
       const expDate = formatDate(values.data_scadenza);
-      // Calcola lotto base e garantisce unicità rispetto al CSV esistente
+      // Lotto base calcolato dal client, univoco rispetto al CSV locale. Resta
+      // il valore di RIPIEGO: l'autorità finale è il server, che se un altro
+      // dispositivo ha già usato lo stesso lotto ne assegna uno con suffisso.
       const baseLotto = buildBaseLottoWithDate(values.prodotto, new Date());
-      const uniqueLotto = ensureUniqueLotto(baseLotto, existingCsv);
-      setValue('lotto_prodotto', uniqueLotto, { shouldValidate: true });
-      const row = buildRow(prodDate, expDate, values.prodotto, uniqueLotto, values.ingredienti, slots);
-      const updatedCsv = appendRowsToCsv(existingCsv, row);
-
-      await writeTextFile(DOC_FOLDERS.semilavorati, REGISTRY_CSV, updatedCsv, 'text/csv');
-
-      // Doppia scrittura: oltre al CSV HACCP (documento ufficiale), il lotto
-      // viene tracciato a database per abilitare avvisi di scadenza e
-      // archiviazione automatica lato server.
+      const proposedLotto = ensureUniqueLotto(baseLotto, existingCsv);
       const quantitaIniziale = parseQuantity(values.quantita);
+
+      // La tracciabilità a database è registrata PRIMA del CSV: così il lotto
+      // riportato nel documento ufficiale (CSV) coincide con quello realmente
+      // tracciato, anche quando il server assegna un suffisso anti-collisione.
+      // `registrationKey` identifica la produzione e rende idempotente l'eventuale
+      // replay offline (stessa produzione -> stessa riga, nessun sovrascrittura).
+      let finalLotto = proposedLotto;
       try {
-        await addBatch({
+        const batch = await addBatch({
           prodotto: values.prodotto,
-          lotto: uniqueLotto,
+          lotto: proposedLotto,
+          registrationKey: newId(),
           dataProduzione: values.data_produzione,
           dataScadenza: values.data_scadenza,
           quantitaIniziale,
@@ -846,21 +867,27 @@ export default function Semilavorati({
           categoria: (selectedTemplate?.categoria || selectedCategory) || undefined,
           ingredienti: values.ingredienti.map((i) => ({ nome: i.nome, lotto: i.lotto })),
         });
+        if (batch.lotto) finalLotto = batch.lotto;
       } catch (dbError) {
-        // Il registro CSV è già salvato: un errore di tracciamento non annulla
-        // la registrazione, ma va segnalato perché disattiva gli avvisi.
+        // Il registro CSV resta la priorità: un errore di tracciamento non
+        // annulla la registrazione, ma va segnalato perché disattiva gli avvisi.
         console.error(dbError);
         toast.warning('Lotto salvato nel registro, ma non tracciato per le scadenze', {
           description: 'Riprova più tardi per attivare avvisi e archiviazione automatica.',
         });
       }
 
+      setValue('lotto_prodotto', finalLotto, { shouldValidate: true });
+      const row = buildRow(prodDate, expDate, values.prodotto, finalLotto, values.ingredienti, slots);
+      const updatedCsv = appendRowsToCsv(existingCsv, row);
+      await writeTextFile(DOC_FOLDERS.semilavorati, REGISTRY_CSV, updatedCsv, 'text/csv');
+
       toast.success('Registrazione salvata con successo nel registro semilavorati');
       reset({ prodotto: '', lotto_prodotto: '', data_produzione: '', data_scadenza: '', quantita: '', unita: '', ingredienti: [] });
       setSelectedProduct('');
       return {
         prodotto: values.prodotto,
-        lotto: uniqueLotto,
+        lotto: finalLotto,
         dataProduzione: values.data_produzione,
         dataScadenza: values.data_scadenza,
         quantita: values.quantita?.trim() || undefined,
@@ -901,6 +928,7 @@ export default function Semilavorati({
       categoria: vals.categoria?.trim() || undefined,
       note: vals.note?.trim() || undefined,
       ingredienti: cleaned,
+      contaminazioneCrociata: [],
     }), 'Prodotto semilavorato aggiunto');
     if (!ok) return;
     setShowAddDialog(false);
@@ -969,6 +997,23 @@ export default function Semilavorati({
     if (!name) return toast.error('Inserisci il nome dell’ingrediente');
     const ok = await persistModel(() => addIngredient(tpl.nome, { nome: name }), 'Ingrediente aggiunto alla composizione');
     if (ok) setNewIngredientName('');
+  };
+
+  /**
+   * Attiva/disattiva un allergene nella contaminazione crociata del prodotto
+   * selezionato. Concetto DISTINTO dagli allergeni intenzionali (derivati
+   * dagli ingredienti): qui si annota la possibile presenza non intenzionale
+   * (audit D6/B10). La modifica vale per tutte le future registrazioni.
+   */
+  const handleToggleCrossContamination = async (id: AllergenId) => {
+    const tpl = templates.find((t) => t.nome === selectedProduct);
+    if (!tpl) return;
+    const current = tpl.contaminazioneCrociata ?? [];
+    const next = current.includes(id) ? current.filter((a) => a !== id) : [...current, id];
+    await persistModel(
+      () => updateTemplate(tpl.nome, { contaminazioneCrociata: next }),
+      'Contaminazione crociata aggiornata',
+    );
   };
 
   // Editing template (nome, categoria, note)
@@ -1385,6 +1430,61 @@ export default function Semilavorati({
                         <Plus className="h-4 w-4" />
                         Aggiungi
                       </Button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Allergeni (audit D6/B10): presenza INTENZIONALE derivata dagli
+                    ingredienti, distinta dalla possibile contaminazione crociata. */}
+                <div className="rounded-xl border border-border/70 bg-muted/30 p-4">
+                  <div className="mb-3 flex items-center gap-2">
+                    <AlertCircle className="h-4 w-4 text-muted-foreground" />
+                    <span className="text-sm font-semibold">Allergeni</span>
+                    <span className="hidden text-xs text-muted-foreground sm:inline">— vale per tutte le registrazioni future</span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <Label className="field-label">Presenza intenzionale (dagli ingredienti)</Label>
+                    {derivedAllergens.length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {derivedAllergens.map((id) => (
+                          <Badge key={id} variant="secondary" className="border-warning/30 bg-warning/10 text-warning">
+                            {allergenLabel(id)}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-sm text-muted-foreground">
+                        Nessun allergene riconosciuto dagli ingredienti. Associa gli allergeni alle materie prime in ingresso per ricavarne la presenza.
+                      </p>
+                    )}
+                  </div>
+
+                  <Separator className="my-3" />
+
+                  <div className="space-y-1.5">
+                    <Label className="field-label">Contaminazione crociata (possibile presenza non intenzionale)</Label>
+                    <div className="flex flex-wrap gap-1.5">
+                      {ALLERGEN_LIST.map((a) => {
+                        const active = (selectedTemplate.contaminazioneCrociata ?? []).includes(a.id);
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            onClick={() => handleToggleCrossContamination(a.id)}
+                            title={a.dettaglio}
+                            aria-pressed={active}
+                            className={cn(
+                              'rounded-md border px-2.5 py-1 text-xs transition-colors',
+                              active
+                                ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                                : 'border-border bg-background text-muted-foreground hover:bg-muted',
+                            )}
+                          >
+                            {a.breve}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </div>

@@ -3,24 +3,7 @@
 
 import { guard, audit, json, errorResponse, HttpError, corsHeaders } from '../_shared/guard.ts';
 import { resolveLocationId } from '../_shared/locations.ts';
-
-// Elenco normativo UE (Reg. 1169/2011). Fonte di verità: il backend.
-const VALID_ALLERGENS = [
-  'glutine',
-  'crostacei',
-  'uova',
-  'pesce',
-  'arachidi',
-  'soia',
-  'latte',
-  'frutta_guscio',
-  'sedano',
-  'senape',
-  'sesamo',
-  'solfiti',
-  'lupini',
-  'molluschi',
-] as const;
+import { VALID_ALLERGENS } from '../_shared/allergens.ts';
 
 const MAX_NAME = 200;
 const MAX_DESC = 1000;

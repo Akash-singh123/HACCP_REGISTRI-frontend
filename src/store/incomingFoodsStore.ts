@@ -5,11 +5,14 @@ import {
   getActiveLocation,
   isOfflineError,
   type IncomingFoodPayload,
+  type IncomingFoodRow,
+  type ReceivingOutcome,
   type StockStatus,
 } from '@/lib/api';
 import { enqueueMutation, hasPendingMutations } from '@/lib/offlineQueue';
 import { subscribeAfterFlush } from '@/lib/recordSync';
 import { newId } from '@/lib/utils';
+import { ALLERGEN_LIST, type AllergenId } from '@/store/allergenProductsStore';
 
 export interface IncomingFood {
   id: string;
@@ -27,6 +30,14 @@ export interface IncomingFood {
   stato?: StockStatus;
   archiviatoIl?: string | null;
   scartatoIl?: string | null;
+  /** Allergeni della materia prima (audit D6): alimentano la derivazione
+   *  automatica degli allergeni delle preparazioni. */
+  allergeni?: AllergenId[];
+  /** Controllo di ricevimento merci (audit D3): assente sui lotti storici. */
+  receivingTemp?: number | null;
+  receivingIntact?: boolean | null;
+  receivingOutcome?: ReceivingOutcome | null;
+  receivingNotes?: string;
   createdAt: number; // epoch ms per ordinamento
 }
 
@@ -51,6 +62,19 @@ interface IncomingFoodsState {
 const sortByDate = (items: IncomingFood[]) =>
   [...items].sort((a, b) => new Date(a.dataAcquisto).getTime() - new Date(b.dataAcquisto).getTime());
 
+/** Tiene solo gli allergeni riconosciuti (Reg. UE 1169/2011, Allegato II). */
+function toAllergenIds(value: string[] | null | undefined): AllergenId[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const valid = ALLERGEN_LIST.map((a) => a.id) as readonly string[];
+  const filtered = value.filter((v) => valid.includes(v));
+  return filtered.length > 0 ? (filtered as AllergenId[]) : undefined;
+}
+
+/** Normalizza una riga del server nel modello locale (allergeni tipizzati). */
+function fromRow(row: IncomingFoodRow): IncomingFood {
+  return { ...row, allergeni: toAllergenIds(row.allergeni) };
+}
+
 /**
  * Traduce una voce locale nel payload atteso dal backend. `includeId` va
  * omesso in creazione: il backend esegue un UPDATE quando riceve un id e
@@ -71,6 +95,11 @@ function toUpsertPayload(item: IncomingFood, opts: { includeId: boolean }): Inco
     unita: item.unita,
     categoria: item.categoria,
     stato: item.stato,
+    allergeni: item.allergeni,
+    receivingTemp: item.receivingTemp,
+    receivingIntact: item.receivingIntact,
+    receivingOutcome: item.receivingOutcome,
+    receivingNotes: item.receivingNotes,
   };
 }
 
@@ -95,7 +124,7 @@ export const useIncomingFoodsStore = create<IncomingFoodsState>((set, get) => ({
       // offline: il server non la contiene e l'elenco farebbe sparire le voci
       // appena create. Verranno riallineate al termine della sincronizzazione.
       if (await hasPendingMutations(getActiveCompany(), (k) => k.startsWith('incoming.'))) return;
-      set({ items: sortByDate(items) });
+      set({ items: sortByDate(items.map(fromRow)) });
     } finally {
       set({ loading: false });
     }
@@ -166,8 +195,15 @@ export const useIncomingFoodsStore = create<IncomingFoodsState>((set, get) => ({
     }
   },
   removeItem: async (id) => {
+    // Nessuna cancellazione fisica della materia prima: l'eliminazione è
+    // un'archiviazione logica (la riga resta per la rintracciabilità).
     const previous = get().items;
-    set({ items: previous.filter((i) => i.id !== id) });
+    const now = new Date().toISOString();
+    set({
+      items: previous.map((i) =>
+        i.id === id ? { ...i, stato: 'archived', archiviatoIl: now, scartatoIl: null } : i,
+      ),
+    });
     try {
       await activeData.incoming.remove(id);
     } catch (err) {

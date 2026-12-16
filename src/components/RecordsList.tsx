@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '@/hooks/useAuth';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -6,10 +6,11 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useConfirm } from '@/components/ConfirmDialog';
-import { Download, Calendar, FileText, Archive, Thermometer, Droplets, Trash2, Truck, ChefHat } from 'lucide-react';
+import { Download, Calendar, FileText, Archive, Thermometer, Droplets, Trash2, Truck, ChefHat, History, RefreshCw, Loader2 } from 'lucide-react';
 import { generateMonthlyPDF, generateMonthlySanificationPDF, generateZipArchive, deleteAllRecords, deleteRecordsByMonth } from '@/lib/haccpUtils';
-import { HaccpRecord, CompanyInfo } from '@/types/haccp';
+import { HaccpRecord, HaccpRecordVersion, CompanyInfo } from '@/types/haccp';
 import { saveBlob } from '@/lib/docs';
+import { activeData } from '@/lib/api';
 import { useIncomingFoodsStore } from '@/store/incomingFoodsStore';
 import { useLocationsStore } from '@/store/locationsStore';
 import { useRecords, useSemiRegistry } from '@/hooks/useHaccpQueries';
@@ -26,6 +27,7 @@ import {
   type SemiRegistryEntry,
 } from '@/lib/registers';
 import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
 
 interface RecordsListProps {
   company: CompanyInfo;
@@ -35,6 +37,22 @@ interface RecordsListProps {
 /** Array vuoti condivisi: identità stabile per i dati non ancora disponibili. */
 const EMPTY_RECORDS: HaccpRecord[] = [];
 const EMPTY_SEMI: SemiRegistryEntry[] = [];
+
+/** Data breve it-IT di un giorno (YYYY-MM-DD); ripiega sulla stringa grezza. */
+const formatDay = (date: string): string => {
+  const d = new Date(`${date}T00:00:00`);
+  return Number.isNaN(d.getTime())
+    ? date
+    : d.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: 'numeric' });
+};
+
+/** Data e ora brevi di una variazione. */
+const formatVersionTime = (iso: string): string => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime())
+    ? iso
+    : d.toLocaleString('it-IT', { dateStyle: 'short', timeStyle: 'short' });
+};
 
 function RecordsList({ company, refreshTrigger = 0 }: RecordsListProps) {
   const queryClient = useQueryClient();
@@ -82,6 +100,27 @@ function RecordsList({ company, refreshTrigger = 0 }: RecordsListProps) {
   useEffect(() => {
     loadIncomingFoods();
   }, [loadIncomingFoods]);
+
+  // Storico correzioni (versioning dei registri): snapshot precedenti conservati
+  // dal backend quando un registro viene modificato o eliminato.
+  const [versions, setVersions] = useState<HaccpRecordVersion[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+
+  const loadVersions = useCallback(async () => {
+    setVersionsLoading(true);
+    try {
+      const { versions: list } = await activeData.records.versions({ limit: 50 });
+      setVersions(list);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setVersionsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadVersions();
+  }, [loadVersions, refreshTrigger, activeLocationId]);
 
   // Group records by month
   const recordsByMonth = records.reduce((acc, record) => {
@@ -514,6 +553,87 @@ function RecordsList({ company, refreshTrigger = 0 }: RecordsListProps) {
                   </div>
                 );
               })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* ── (e) Storico correzioni (versioning registri) ───────── */}
+      <Card className="surface overflow-hidden">
+        <CardHeader className="border-b bg-muted/30">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-muted text-muted-foreground">
+                <History className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <CardTitle>Storico correzioni</CardTitle>
+                <CardDescription>
+                  Versioni precedenti dei registri, conservate automaticamente quando un registro viene
+                  modificato o eliminato. Lo storico è di sola lettura e non è alterabile.
+                </CardDescription>
+              </div>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void loadVersions()}
+              disabled={versionsLoading}
+            >
+              {versionsLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <RefreshCw className="h-4 w-4" />}
+              Aggiorna
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="pt-5">
+          {versionsLoading && versions.length === 0 ? (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Skeleton className="h-16 rounded-xl" />
+              <Skeleton className="h-16 rounded-xl" />
+            </div>
+          ) : versions.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-border bg-card px-6 py-10 text-center">
+              <span className="grid h-12 w-12 place-items-center rounded-full bg-muted text-muted-foreground">
+                <History className="h-6 w-6" />
+              </span>
+              <div>
+                <p className="font-semibold">Nessuna correzione registrata</p>
+                <p className="text-sm text-muted-foreground">
+                  Lo storico si popola quando un registro viene modificato o eliminato.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <div className="divide-y divide-border rounded-xl border border-border bg-card">
+              {versions.map((v) => (
+                <div key={v.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span
+                      className={cn(
+                        'grid h-8 w-8 shrink-0 place-items-center rounded-lg',
+                        v.changeKind === 'delete'
+                          ? 'bg-destructive/10 text-destructive'
+                          : 'bg-warning/10 text-warning'
+                      )}
+                    >
+                      {v.changeKind === 'delete' ? <Trash2 className="h-4 w-4" /> : <History className="h-4 w-4" />}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">Registro del {formatDay(v.date)}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {v.changeKind === 'delete' ? 'Eliminazione' : 'Modifica'}
+                        {v.signedByName ? ` · ${v.signedByName}` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <Badge variant={v.changeKind === 'delete' ? 'destructive' : 'secondary'} className="shrink-0">
+                      {v.changeKind === 'delete' ? 'Eliminato' : 'Modificato'}
+                    </Badge>
+                    <span className="shrink-0 text-xs text-muted-foreground">{formatVersionTime(v.versionAt)}</span>
+                  </div>
+                </div>
+              ))}
             </div>
           )}
         </CardContent>

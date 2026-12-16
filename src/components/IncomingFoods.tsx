@@ -3,17 +3,22 @@ import { useIncomingFoodsStore, IncomingFood } from '@/store/incomingFoodsStore'
 import { useSemiProductsStore } from '@/store/semiProductsStore';
 import { useSuppliersStore } from '@/store/suppliersStore';
 import { useLocationsStore } from '@/store/locationsStore';
+import { ALLERGEN_LIST, type AllergenId } from '@/store/allergenProductsStore';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
+import { Switch } from '@/components/ui/switch';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Textarea } from '@/components/ui/textarea';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { toast } from 'sonner';
 import {
   Archive,
   ArchiveRestore,
+  AlertTriangle,
   Camera,
   CalendarClock,
   Download,
@@ -40,7 +45,7 @@ import { StockAuditDialog } from '@/components/StockAuditDialog';
 import { useConfirm } from '@/components/ConfirmDialog';
 import { ConsumeLotDialog } from '@/components/ConsumeLotDialog';
 import { useAuth } from '@/hooks/useAuth';
-import { findEarlierFefoLot, pickFefoLot, readExpiryRules, resolveExpiryRule, type ConsumableLot, type StockStatus } from '@/lib/api';
+import { findEarlierFefoLot, pickFefoLot, readExpiryRules, resolveExpiryRule, type ConsumableLot, type ReceivingOutcome, type StockStatus } from '@/lib/api';
 import { parseBarcode } from '@/lib/barcode';
 import { cn } from '@/lib/utils';
 
@@ -55,6 +60,34 @@ const EMPTY_FORM = {
   quantita: '',
   unita: '',
   categoria: '',
+  // Allergeni dichiarati per la materia prima (audit D6).
+  allergeni: [] as AllergenId[],
+  // Controllo di ricevimento (audit D3). 'none' = non effettuato.
+  receivingOutcome: 'none' as 'none' | ReceivingOutcome,
+  receivingTemp: '',
+  receivingIntact: true,
+  receivingNotes: '',
+};
+
+/** Elenco leggibile (denominazioni brevi) degli allergeni di una materia prima. */
+function allergenLabels(ids: AllergenId[]): string {
+  return ids
+    .map((id) => ALLERGEN_LIST.find((a) => a.id === id)?.breve ?? id)
+    .join(', ');
+}
+
+/** Etichette dell'esito del controllo di ricevimento. */
+const RECEIVING_OUTCOME_LABELS: Record<ReceivingOutcome, string> = {
+  accettato: 'Accettato',
+  accettato_con_riserva: 'Accettato con riserva',
+  respinto: 'Respinto',
+};
+
+/** Tinte dei badge di ricevimento nella lista. */
+const RECEIVING_BADGE: Record<ReceivingOutcome, { label: string; className: string }> = {
+  accettato: { label: 'Ricevimento ok', className: 'border-success/30 bg-success/10 text-success' },
+  accettato_con_riserva: { label: 'Ricevimento con riserva', className: 'border-warning/30 bg-warning/10 text-warning' },
+  respinto: { label: 'Ricevimento respinto', className: 'border-destructive/30 bg-destructive/10 text-destructive' },
 };
 
 /** Filtri del ciclo di vita mostrati come chip sopra l'archivio. */
@@ -322,6 +355,13 @@ export default function IncomingFoods({
         quantita,
         unita: form.unita.trim() || undefined,
         categoria: form.categoria.trim() || undefined,
+        // Allergeni contenuti nella materia prima (audit D6).
+        allergeni: form.allergeni,
+        // Controllo di ricevimento (audit D3). 'none' → nessun check registrato.
+        receivingOutcome: form.receivingOutcome === 'none' ? null : form.receivingOutcome,
+        receivingTemp: parseQuantity(form.receivingTemp),
+        receivingIntact: form.receivingIntact,
+        receivingNotes: form.receivingNotes.trim() || undefined,
       };
       if (editId) {
         await updateItem(editId, base);
@@ -356,6 +396,11 @@ export default function IncomingFoods({
       quantita: it.quantita != null ? String(it.quantita) : '',
       unita: it.unita || '',
       categoria: it.categoria || '',
+      allergeni: it.allergeni ? [...it.allergeni] : [],
+      receivingOutcome: it.receivingOutcome ?? 'none',
+      receivingTemp: it.receivingTemp != null ? String(it.receivingTemp) : '',
+      receivingIntact: it.receivingIntact ?? true,
+      receivingNotes: it.receivingNotes || '',
     });
   };
 
@@ -452,14 +497,11 @@ export default function IncomingFoods({
 
   const onLabelApply = (patch: { nome?: string; lotto?: string; dataScadenza?: string; fornitore?: string }) => {
     setForm((f) => ({
+      ...f,
       nome: patch.nome ?? f.nome,
-      dataAcquisto: f.dataAcquisto,
       lotto: patch.lotto ?? f.lotto,
       dataScadenza: patch.dataScadenza ?? f.dataScadenza,
       fornitore: patch.fornitore ?? f.fornitore,
-      quantita: f.quantita,
-      unita: f.unita,
-      categoria: f.categoria,
     }));
   };
 
@@ -707,6 +749,109 @@ export default function IncomingFoods({
               <Label className="field-label">Categoria</Label>
               <Input value={form.categoria} onChange={e => setForm(f => ({ ...f, categoria: e.target.value }))} placeholder="es. Latticini" />
             </div>
+
+            {/* Controllo di ricevimento (audit D3) */}
+            <div className="md:col-span-2 space-y-3 rounded-xl border bg-muted/20 p-4">
+              <div className="flex items-center gap-2">
+                <Truck className="h-4 w-4 text-info" />
+                <span className="text-sm font-medium">Controllo di ricevimento</span>
+              </div>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div>
+                  <Label className="field-label">Esito</Label>
+                  <Select
+                    value={form.receivingOutcome}
+                    onValueChange={(v) => setForm(f => ({ ...f, receivingOutcome: v as 'none' | ReceivingOutcome }))}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Non effettuato" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">Non effettuato</SelectItem>
+                      {(Object.keys(RECEIVING_OUTCOME_LABELS) as ReceivingOutcome[]).map((o) => (
+                        <SelectItem key={o} value={o}>{RECEIVING_OUTCOME_LABELS[o]}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div>
+                  <Label className="field-label">Temperatura di trasporto (°C)</Label>
+                  <Input
+                    value={form.receivingTemp}
+                    onChange={e => setForm(f => ({ ...f, receivingTemp: e.target.value }))}
+                    placeholder="es. 4"
+                    inputMode="decimal"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <div className="flex w-full items-center justify-between gap-3 rounded-lg border bg-background px-3 py-2">
+                    <Label className="field-label !mb-0">Confezione/mezzo integro</Label>
+                    <Switch
+                      checked={form.receivingIntact}
+                      onCheckedChange={(v) => setForm(f => ({ ...f, receivingIntact: v }))}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div>
+                <Label className="field-label">Note di ricevimento</Label>
+                <Textarea
+                  value={form.receivingNotes}
+                  onChange={e => setForm(f => ({ ...f, receivingNotes: e.target.value }))}
+                  placeholder="es. catena del freddo rispettata"
+                  rows={2}
+                />
+              </div>
+              {form.receivingOutcome !== 'none' && form.receivingOutcome !== 'accettato' && (
+                <p className="text-xs text-warning">
+                  Un esito «{RECEIVING_OUTCOME_LABELS[form.receivingOutcome]}» genera automaticamente una non conformità nel registro.
+                </p>
+              )}
+            </div>
+
+            {/* Allergeni della materia prima (audit D6) */}
+            <div className="md:col-span-2 space-y-3 rounded-xl border bg-muted/20 p-4">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 text-warning" />
+                <span className="text-sm font-medium">Allergeni</span>
+                {form.allergeni.length > 0 && (
+                  <Badge variant="secondary">{form.allergeni.length}</Badge>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Indica gli allergeni contenuti in questa materia prima (Reg. UE 1169/2011). Vengono usati per
+                derivare automaticamente gli allergeni delle preparazioni che la impiegano.
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {ALLERGEN_LIST.map((a) => {
+                  const active = form.allergeni.includes(a.id);
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      title={`${a.numero}. ${a.nome} — ${a.dettaglio}`}
+                      aria-pressed={active}
+                      onClick={() =>
+                        setForm(f => ({
+                          ...f,
+                          allergeni: active
+                            ? f.allergeni.filter(x => x !== a.id)
+                            : [...f.allergeni, a.id],
+                        }))
+                      }
+                      className={cn(
+                        'rounded-full border px-2.5 py-1 text-xs font-medium transition-colors',
+                        active
+                          ? 'border-destructive/40 bg-destructive/10 text-destructive'
+                          : 'border-border bg-card text-muted-foreground hover:border-primary/40 hover:bg-accent',
+                      )}
+                    >
+                      {a.numero}. {a.breve}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-2">
@@ -847,6 +992,21 @@ export default function IncomingFoods({
                                 FEFO: usa per prima
                               </Badge>
                             )}
+                            {it.receivingOutcome && (
+                              <Badge variant="outline" className={RECEIVING_BADGE[it.receivingOutcome].className}>
+                                {RECEIVING_BADGE[it.receivingOutcome].label}
+                              </Badge>
+                            )}
+                            {it.allergeni && it.allergeni.length > 0 && (
+                              <Badge
+                                variant="outline"
+                                className="gap-1 border-destructive/30 bg-destructive/10 text-destructive"
+                                title={`Allergeni: ${allergenLabels(it.allergeni)}`}
+                              >
+                                <AlertTriangle className="h-3 w-3" />
+                                Allergeni {it.allergeni.length}
+                              </Badge>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell><span className="rounded-md bg-muted px-2 py-0.5 font-mono text-xs">{it.lotto}</span></TableCell>
@@ -910,6 +1070,21 @@ export default function IncomingFoods({
                           <Badge variant="outline" className="mt-1.5 gap-1 border-primary/30 bg-primary/10 text-primary">
                             <Sparkles className="h-3 w-3" />
                             FEFO: usa per prima
+                          </Badge>
+                        )}
+                        {it.receivingOutcome && (
+                          <Badge variant="outline" className={cn('mt-1.5', RECEIVING_BADGE[it.receivingOutcome].className)}>
+                            {RECEIVING_BADGE[it.receivingOutcome].label}
+                          </Badge>
+                        )}
+                        {it.allergeni && it.allergeni.length > 0 && (
+                          <Badge
+                            variant="outline"
+                            className="mt-1.5 gap-1 border-destructive/30 bg-destructive/10 text-destructive"
+                            title={`Allergeni: ${allergenLabels(it.allergeni)}`}
+                          >
+                            <AlertTriangle className="h-3 w-3" />
+                            Allergeni {it.allergeni.length}
                           </Badge>
                         )}
                       </div>
