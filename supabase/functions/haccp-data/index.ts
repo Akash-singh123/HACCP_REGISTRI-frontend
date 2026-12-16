@@ -36,6 +36,19 @@ function readUuid(value: unknown): string | null {
 }
 
 /**
+ * Tipo di data riportata in etichetta (audit etichette). Distingue il termine
+ * perentorio ("da consumarsi entro", Reg. UE 1169/2011 art. 9(1)(f)) dal
+ * termine minimo di conservazione ("da consumarsi preferibilmente entro",
+ * art. 9(1)(g)) e dal termine interno di utilizzo adottato dall'azienda:
+ * sono concetti distinti e non intercambiabili. Un valore non riconosciuto
+ * viene scartato (diventa `null`) invece di essere scritto in modo arbitrario.
+ */
+function readDateType(value: unknown): 'use_by' | 'best_before' | 'internal' | null {
+  const s = typeof value === 'string' ? value.trim() : '';
+  return s === 'use_by' || s === 'best_before' || s === 'internal' ? s : null;
+}
+
+/**
  * Nome visualizzato dell'operatore, usato per l'attribuzione delle firme
  * (audit D8). È uno SNAPSHOT al momento della registrazione: se l'utente cambia
  * in seguito il nome del profilo, il registro storico resta attribuito a chi lo
@@ -192,6 +205,8 @@ interface BatchRow {
   quantity_remaining: number | null;
   unit: string | null;
   category: string | null;
+  date_type: string | null;
+  storage_condition: string | null;
   ingredients: unknown;
   notes: string | null;
   status: string;
@@ -211,6 +226,8 @@ function mapBatch(r: BatchRow) {
     quantitaResidua: r.quantity_remaining ?? null,
     unita: r.unit ?? '',
     categoria: r.category ?? '',
+    tipoData: (r.date_type ?? null) as 'use_by' | 'best_before' | 'internal' | null,
+    conservazione: r.storage_condition ?? '',
     ingredienti: Array.isArray(r.ingredients) ? r.ingredients : [],
     note: r.notes ?? '',
     stato: (r.status ?? 'active') as 'active' | 'archived' | 'discarded',
@@ -221,7 +238,7 @@ function mapBatch(r: BatchRow) {
 }
 
 const BATCH_COLUMNS =
-  'id, product_name, lot, produced_on, expiry_date, quantity_initial, quantity_remaining, unit, category, ingredients, notes, status, archived_at, discarded_at, created_at';
+  'id, product_name, lot, produced_on, expiry_date, quantity_initial, quantity_remaining, unit, category, date_type, storage_condition, ingredients, notes, status, archived_at, discarded_at, created_at';
 
 interface IncomingRow {
   id: string;
@@ -757,7 +774,7 @@ function mapLocation(r: LocationRow) {
 // ─────────────────────────────────────────────────────────────────────────
 
 const NC_COLUMNS =
-  'id, location_id, source, severity, title, description, detected_on, status, corrective_action, verification, source_ref, created_by, updated_by, closed_by, closed_at, created_at, updated_at';
+  'id, location_id, source, severity, title, description, detected_on, status, corrective_action, verification, affected_product, risk_assessment, product_decision, source_ref, created_by, updated_by, closed_by, closed_at, created_at, updated_at';
 
 const NC_SOURCES = ['temperature', 'cleaning', 'expiry', 'allergen', 'receiving', 'blast', 'pest', 'manual'] as const;
 const NC_SEVERITIES = ['low', 'medium', 'high'] as const;
@@ -778,6 +795,9 @@ interface NcRow {
   status: string;
   corrective_action: string | null;
   verification: string | null;
+  affected_product: string | null;
+  risk_assessment: string | null;
+  product_decision: string | null;
   source_ref: string | null;
   created_by: string | null;
   updated_by: string | null;
@@ -799,6 +819,9 @@ function mapNc(r: NcRow) {
     status: r.status,
     correctiveAction: r.corrective_action ?? '',
     verification: r.verification ?? '',
+    affectedProduct: r.affected_product ?? '',
+    riskAssessment: r.risk_assessment ?? '',
+    productDecision: r.product_decision ?? '',
     sourceRef: r.source_ref,
     createdBy: r.created_by,
     updatedBy: r.updated_by,
@@ -1625,6 +1648,10 @@ Deno.serve(async (req: Request) => {
           product_name: prodotto.slice(0, 200),
           produced_on: body.dataProduzione ? String(body.dataProduzione) : null,
           expiry_date: body.dataScadenza ? String(body.dataScadenza) : null,
+          date_type: readDateType(body.tipoData),
+          storage_condition: body.conservazione
+            ? String(body.conservazione).slice(0, 120)
+            : null,
           quantity_initial: quantitaIniziale,
           quantity_remaining: quantitaResidua ?? quantitaIniziale,
           unit: body.unita ? String(body.unita).slice(0, 20) : null,
@@ -2476,6 +2503,9 @@ Deno.serve(async (req: Request) => {
           status,
           corrective_action: body.correctiveAction ? String(body.correctiveAction).slice(0, MAX_NOTES) : null,
           verification: body.verification ? String(body.verification).slice(0, MAX_NOTES) : null,
+          affected_product: body.affectedProduct ? String(body.affectedProduct).slice(0, 200) : null,
+          risk_assessment: body.riskAssessment ? String(body.riskAssessment).slice(0, MAX_NOTES) : null,
+          product_decision: body.productDecision ? String(body.productDecision).slice(0, 200) : null,
           updated_by: actor,
         };
 

@@ -12,6 +12,17 @@ import { mmToDots, type LabelDocument, type LabelElement, type ResolvedLabelForm
 const loadQrCode = () => import('qrcode').then((m) => m.default);
 const loadJsBarcode = () => import('jsbarcode').then((m) => m.default);
 
+/** Corpo (mm) del testo informativo dell'etichetta: FISSO, non dipende dal
+ * numero di righe, così le diciture non diventano mai più sottili quando i
+ * campi compilati aumentano. */
+const INFO_FONT_MM = 2.6;
+/** Rapporto tra corpo del font e altezza di una riga (font = lineH * ratio). */
+const INFO_LINE_RATIO = 0.66;
+/** Stima della larghezza media di un carattere rispetto al corpo del font. */
+const INFO_CHAR_RATIO = 0.55;
+/** Massimo numero di righe su cui va a capo una singola dicitura informativa. */
+const INFO_MAX_ROWS = 2;
+
 /** Formatta una data ISO (YYYY-MM-DD) in formato italiano DD/MM/YYYY. */
 export function formatDateIt(iso: string | undefined): string {
   if (!iso) return '—';
@@ -72,32 +83,113 @@ export function buildLabelDocument(payload: LabelPayload, format: ResolvedLabelF
   const gap = qrSize > 0 ? Math.max(innerW * 0.03, 1) : 0;
   const infoW = Math.max(innerW - qrSize - gap, 10);
 
-  // La riga riportava erroneamente il nome del prodotto con la data: qui il
-  // nome è già l'elemento dominante in alto, quindi va indicata la PRODUZIONE.
-  const lines: string[] = [`Produzione: ${formatDateIt(payload.dataProduzione)}`];
-  if (payload.preparatoIl) lines.push(`Preparato: ${payload.preparatoIl}`);
-  lines.push(`Scadenza: ${formatDateIt(payload.dataScadenza)}`);
-  lines.push(`Lotto: ${payload.lottoProdotto || '—'}`);
+  // Font informativo FISSO: NON dipende dal numero di righe (prima era
+  // `infoH / righe`), così all'aumentare dei campi compilati le diciture non
+  // diventano mai più sottili. L'altezza riga deriva dal corpo, non dallo spazio.
+  const infoFont = Math.min(INFO_FONT_MM, 3.1) * fontScale;
+  const lineH = infoFont / INFO_LINE_RATIO;
+
+  // Dicitura della data di scadenza: NON è univoca. Il termine perentorio
+  // ("da consumarsi entro", Reg. UE 1169/2011 art. 9(1)(f)) è obbligatorio per
+  // i prodotti molto deperibili e prevale sulla sicurezza; il termine minimo di
+  // conservazione ("da consumarsi preferibilmente entro", art. 9(1)(g)) riguarda
+  // invece la qualità. Quando l'azienda non ha scelto, si usa la dicitura
+  // neutra "Scadenza" per non attribuire un significato non voluto.
+  const expiryPrefix =
+    payload.dateType === 'use_by'
+      ? 'Da consumarsi entro'
+      : payload.dateType === 'best_before'
+        ? 'Da consumarsi preferibilmente entro'
+        : payload.dateType === 'internal'
+          ? 'Termine interno'
+          : 'Scadenza';
+
+  // Voci informative in ordine di stampa, ciascuna con una priorità (0 = più
+  // importante, scartata per ultima quando lo spazio non basta). La riga con la
+  // data riportava erroneamente il nome del prodotto: qui il nome è già
+  // l'elemento dominante in alto, quindi va indicata la PRODUZIONE.
+  type InfoItem = { text: string; priority: number };
+  const items: InfoItem[] = [{ text: `Produzione: ${formatDateIt(payload.dataProduzione)}`, priority: 3 }];
+  if (payload.preparatoIl) items.push({ text: `Preparato: ${payload.preparatoIl}`, priority: 7 });
+  items.push({ text: `${expiryPrefix}: ${formatDateIt(payload.dataScadenza)}`, priority: 0 });
+  items.push({ text: `Lotto: ${payload.lottoProdotto || '—'}`, priority: 1 });
   if (payload.quantita) {
     const q = payload.unita ? `${payload.quantita} ${payload.unita}` : payload.quantita;
-    lines.push(`Quantità: ${q}`);
+    items.push({ text: `Quantità: ${q}`, priority: 6 });
+  }
+  // Condizioni di conservazione (consigliate per tutelare la sicurezza e
+  // l'indicazione corretta; non sempre obbligatorie per legge).
+  if (payload.conservazione) items.push({ text: `Conservazione: ${payload.conservazione}`, priority: 4 });
+  // Allergeni a presenza INTENZIONALE (Reg. UE 1169/2011 art. 9(1)(c), Allegato II).
+  if (payload.allergeni?.length) items.push({ text: `Allergeni: ${payload.allergeni.join(', ')}`, priority: 2 });
+  // Contaminazione crociata: concetto DISTINTO dagli allergeni intenzionali;
+  // va dichiarato con la dicitura "può contenere".
+  if (payload.contaminazioneCrociata?.length) {
+    items.push({ text: `Può contenere: ${payload.contaminazioneCrociata.join(', ')}`, priority: 5 });
   }
 
-  const lineH = infoH / lines.length;
-  const infoFont = Math.min(lineH * 0.66, 3.1) * fontScale;
-  lines.forEach((text, i) => {
-    elements.push({
-      type: 'text',
-      text,
-      x: innerX,
-      y: innerY + nameH + i * lineH,
-      w: infoW,
-      h: lineH,
-      fontMm: infoFont,
-      align: 'left',
-      maxLines: 1,
-      autoShrink: true,
+  // Manda a capo (fino a INFO_MAX_ROWS) le diciture troppo lunghe per la
+  // larghezza disponibile, mantenendo il font fisso. L'ultima riga assorbe
+  // l'eventuale eccedenza così nessuna parola viene mai persa.
+  const charW = Math.max(infoFont * INFO_CHAR_RATIO, 0.1);
+  const charsPerRow = Math.max(1, Math.floor(infoW / charW));
+  const wrapItem = (text: string): string[] => {
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length === 0) return [''];
+    const out: string[] = [];
+    let current = '';
+    for (const word of words) {
+      const candidate = current ? `${current} ${word}` : word;
+      if (candidate.length <= charsPerRow || current === '') current = candidate;
+      else {
+        out.push(current);
+        current = word;
+      }
+    }
+    out.push(current);
+    if (out.length > INFO_MAX_ROWS) {
+      const head = out.slice(0, INFO_MAX_ROWS - 1);
+      head.push(out.slice(INFO_MAX_ROWS - 1).join(' '));
+      return head;
+    }
+    return out;
+  };
+  const itemRows = items.map((it) => wrapItem(it.text));
+
+  // Quante unità-riga entrano nell'area informativa a font fisso.
+  const capacity = Math.max(1, Math.floor(infoH / lineH));
+
+  // Selezione per priorità: includo le voci più importanti finché entrano nello
+  // spazio. Se nemmeno la più importante entra, la stampo comunque (mai vuoto).
+  const order = items.map((_, i) => i).sort((a, b) => items[a].priority - items[b].priority || a - b);
+  const kept = new Set<number>();
+  let used = 0;
+  for (const idx of order) {
+    if (used + itemRows[idx].length <= capacity || kept.size === 0) {
+      kept.add(idx);
+      used += itemRows[idx].length;
+    }
+  }
+
+  // Emette le voci in ordine naturale, con le rispettive righe a font fisso.
+  let rowIndex = 0;
+  items.forEach((_, idx) => {
+    if (!kept.has(idx)) return;
+    itemRows[idx].forEach((text, k) => {
+      elements.push({
+        type: 'text',
+        text,
+        x: innerX,
+        y: innerY + nameH + (rowIndex + k) * lineH,
+        w: infoW,
+        h: lineH,
+        fontMm: infoFont,
+        align: 'left',
+        maxLines: 1,
+        autoShrink: true,
+      });
     });
+    rowIndex += itemRows[idx].length;
   });
 
   if (qrSize > 0) {
@@ -248,7 +340,10 @@ export async function renderDocumentToCanvas(doc: LabelDocument): Promise<HTMLCa
       ctx.font = `${weight} ${fontPx}px Inter, system-ui, sans-serif`;
       lines = wrapText(ctx, el.text, boxW, el.maxLines ?? 1);
       const need = lines.length * fontPx * 1.15;
-      if (need <= boxH || !el.autoShrink) break;
+      // Riga troncata (testo su una riga più largo del riquadro): va ridotta
+      // finché non rientra, altrimenti andrebbero perse delle parole.
+      const truncated = (el.maxLines ?? 1) === 1 && lines.length === 1 && lines[0] !== el.text;
+      if ((!truncated && need <= boxH) || !el.autoShrink) break;
       fontPx *= 0.86;
     }
     ctx.font = `${weight} ${fontPx}px Inter, system-ui, sans-serif`;

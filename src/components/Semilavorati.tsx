@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '@/components/ui/command';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -15,7 +16,7 @@ import { useConfirm } from '@/components/ConfirmDialog';
 import { ConsumeLotDialog } from '@/components/ConsumeLotDialog';
 import { StockAuditDialog } from '@/components/StockAuditDialog';
 import { toast } from 'sonner';
-import { activeDocs, activePrinting, findEarlierFefoLot, pickFefoLot, readExpiryRules, resolveExpiryRule, type ConsumableLot, type LabelPayload, type PrintJob, type SemiProductBatch, type StockStatus } from '@/lib/api';
+import { activeDocs, activePrinting, findEarlierFefoLot, pickFefoLot, readExpiryRules, resolveExpiryRule, type ConsumableLot, type LabelDateType, type LabelPayload, type PrintJob, type SemiProductBatch, type StockStatus } from '@/lib/api';
 import { enqueueDeferredJob, listDeferredJobs, newIdempotencyKey, printDeferredJob, printLabel, printQueue, printerRegistry, removeDeferredJob, usePrintersStore } from '@/printing';
 import { ReprintDialog } from '@/components/printing/ReprintDialog';
 import { useAuth } from '@/hooks/useAuth';
@@ -48,7 +49,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useForm, useFieldArray } from 'react-hook-form';
+import { useForm, useFieldArray, Controller } from 'react-hook-form';
 import { z } from 'zod';
 import { zodResolver } from '@hookform/resolvers/zod';
 import jsPDF from 'jspdf';
@@ -152,6 +153,11 @@ const schema = z.object({
   // Quantità e unità sono opzionali e servono solo per l'etichetta del prodotto.
   quantita: z.string().optional(),
   unita: z.string().optional(),
+  // Tipo di data e condizioni di conservazione: informazioni di etichetta
+  // (audit etichette). Opzionali per non bloccare la registrazione; quando
+  // presenti, il tipo data distingue termine perentorio / TMC / termine interno.
+  tipo_data: z.enum(['use_by', 'best_before', 'internal']).optional(),
+  conservazione: z.string().optional(),
   ingredienti: z.array(ingredientSchema).min(1),
 });
 
@@ -370,6 +376,8 @@ export default function Semilavorati({
       data_scadenza: '',
       quantita: '',
       unita: '',
+      tipo_data: undefined,
+      conservazione: '',
       ingredienti: [],
     },
   });
@@ -676,6 +684,14 @@ export default function Semilavorati({
     dataScadenza: string;
     quantita?: string;
     unita?: string;
+    /** Tipo di data in etichetta: perentoria, TMC o termine interno. */
+    tipoData?: LabelDateType;
+    /** Condizioni di conservazione dichiarate. */
+    conservazione?: string;
+    /** Allergeni a presenza intenzionale (etichette in chiaro). */
+    allergeni?: string[];
+    /** Allergeni per contaminazione crociata (dicitura "può contenere"). */
+    contaminazioneCrociata?: string[];
   }
 
   /**
@@ -697,6 +713,10 @@ export default function Semilavorati({
       dataScadenza: saved.dataScadenza,
       quantita: saved.quantita,
       unita: saved.unita,
+      dateType: saved.tipoData,
+      conservazione: saved.conservazione,
+      allergeni: saved.allergeni,
+      contaminazioneCrociata: saved.contaminazioneCrociata,
       ristorante: company?.name,
       preparatoIl: new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }),
     };
@@ -737,6 +757,10 @@ export default function Semilavorati({
       dataScadenza: saved.dataScadenza,
       quantita: saved.quantita,
       unita: saved.unita,
+      dateType: saved.tipoData,
+      conservazione: saved.conservazione,
+      allergeni: saved.allergeni,
+      contaminazioneCrociata: saved.contaminazioneCrociata,
       ristorante: company?.name,
       preparatoIl: new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' }),
     };
@@ -865,6 +889,8 @@ export default function Semilavorati({
           quantitaResidua: quantitaIniziale,
           unita: values.unita?.trim() || undefined,
           categoria: (selectedTemplate?.categoria || selectedCategory) || undefined,
+          tipoData: values.tipo_data ?? undefined,
+          conservazione: values.conservazione?.trim() || undefined,
           ingredienti: values.ingredienti.map((i) => ({ nome: i.nome, lotto: i.lotto })),
         });
         if (batch.lotto) finalLotto = batch.lotto;
@@ -883,8 +909,19 @@ export default function Semilavorati({
       await writeTextFile(DOC_FOLDERS.semilavorati, REGISTRY_CSV, updatedCsv, 'text/csv');
 
       toast.success('Registrazione salvata con successo nel registro semilavorati');
-      reset({ prodotto: '', lotto_prodotto: '', data_produzione: '', data_scadenza: '', quantita: '', unita: '', ingredienti: [] });
+      reset({ prodotto: '', lotto_prodotto: '', data_produzione: '', data_scadenza: '', quantita: '', unita: '', tipo_data: undefined, conservazione: '', ingredienti: [] });
       setSelectedProduct('');
+      // Allergeni per l'etichetta: quelli INTENZIONALI (derivati dagli
+      // ingredienti) e quelli da contaminazione crociata dichiarati sul
+      // modello prodotto. Restano due elenchi distinti.
+      const allergenLabels: string[] = derivedAllergens.flatMap((id) => {
+        const nome = ALLERGEN_LIST.find((a) => a.id === id)?.nome;
+        return nome ? [nome] : [];
+      });
+      const crossLabels: string[] = (selectedTemplate?.contaminazioneCrociata ?? []).flatMap((id) => {
+        const nome = ALLERGEN_LIST.find((a) => a.id === id)?.nome;
+        return nome ? [nome] : [];
+      });
       return {
         prodotto: values.prodotto,
         lotto: finalLotto,
@@ -892,6 +929,10 @@ export default function Semilavorati({
         dataScadenza: values.data_scadenza,
         quantita: values.quantita?.trim() || undefined,
         unita: values.unita?.trim() || undefined,
+        tipoData: values.tipo_data,
+        conservazione: values.conservazione?.trim() || undefined,
+        allergeni: allergenLabels.length ? allergenLabels : undefined,
+        contaminazioneCrociata: crossLabels.length ? crossLabels : undefined,
       };
     } catch (error) {
       console.error(error);
@@ -1526,6 +1567,39 @@ export default function Semilavorati({
                   <div className="space-y-1.5">
                     <Label className="field-label">Unità (opzionale)</Label>
                     <Input {...form.register('unita')} placeholder="es. kg / L / pz" />
+                  </div>
+                </div>
+
+                {/* Dichiarazione di prodotto per l'etichetta (audit etichette):
+                    il tipo di data distingue il termine perentorio dal TMC e dal
+                    termine interno; la conservazione è un'informazione utile. */}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <div className="space-y-1.5">
+                    <Label className="field-label">Tipo di data (etichetta)</Label>
+                    <Controller
+                      control={control}
+                      name="tipo_data"
+                      render={({ field }) => (
+                        <Select
+                          value={field.value ?? ''}
+                          onValueChange={(v) => field.onChange(v === 'none' ? undefined : v)}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="Non specificato" />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="none">Non specificato</SelectItem>
+                            <SelectItem value="use_by">Da consumarsi entro (termine perentorio)</SelectItem>
+                            <SelectItem value="best_before">Da consumarsi preferibilmente entro (TMC)</SelectItem>
+                            <SelectItem value="internal">Termine interno di utilizzo</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    />
+                  </div>
+                  <div className="space-y-1.5 md:col-span-2">
+                    <Label className="field-label">Condizioni di conservazione (opzionale)</Label>
+                    <Input {...form.register('conservazione')} placeholder="es. Conservare a 0/+4 °C" />
                   </div>
                 </div>
 

@@ -306,6 +306,8 @@ export const useSemiProductsStore = create<SemiProductsState>((set, get) => {
         quantitaResidua: nextPayload.quantitaResidua ?? nextPayload.quantitaIniziale ?? null,
         unita: nextPayload.unita ?? '',
         categoria: nextPayload.categoria ?? '',
+        tipoData: nextPayload.tipoData ?? null,
+        conservazione: nextPayload.conservazione ?? '',
         ingredienti: nextPayload.ingredienti ?? [],
         note: nextPayload.note ?? '',
         stato: 'active',

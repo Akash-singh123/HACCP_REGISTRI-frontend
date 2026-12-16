@@ -281,6 +281,9 @@ export interface NonconformityPayload {
   status?: Nonconformity['status'];
   correctiveAction?: string;
   verification?: string;
+  affectedProduct?: string;
+  riskAssessment?: string;
+  productDecision?: string;
 }
 
 /** Evento rilevato che genera automaticamente una non conformità. */
@@ -375,6 +378,10 @@ export interface SemiProductBatch {
   unita: string;
   /** Categoria del prodotto (dal modello di produzione); '' se non assegnata. */
   categoria: string;
+  /** Tipo di data di scadenza (Reg. UE 1169/2011 art. 10); null = non specificato. */
+  tipoData: LabelDateType | null;
+  /** Condizioni di conservazione dichiarate (Reg. UE 1169/2011 art. 9(1)(g)). */
+  conservazione: string;
   ingredienti: { nome: string; lotto: string }[];
   note: string;
   stato: StockStatus;
@@ -403,6 +410,10 @@ export interface SemiProductBatchPayload {
   unita?: string;
   /** Categoria del prodotto: abilita le regole di scadenza per categoria. */
   categoria?: string;
+  /** Tipo di data di scadenza (use_by | best_before | internal). */
+  tipoData?: LabelDateType | null;
+  /** Condizioni di conservazione dichiarate. */
+  conservazione?: string;
   ingredienti?: { nome: string; lotto: string }[];
   note?: string;
 }
@@ -793,6 +804,15 @@ export interface PrinterUpsertPayload {
   isDefault?: boolean;
 }
 
+/**
+ * Tipo di data applicato alla scadenza, per la corretta dicitura in etichetta
+ * (Reg. UE 1169/2011, art. 9(1)(f) e art. 10).
+ * - `use_by`: "da consumarsi entro" (data di scadenza).
+ * - `best_before`: "da consumarsi preferibilmente entro" (TMC).
+ * - `internal`: termine interno di utilizzo (scelta organizzativa).
+ */
+export type LabelDateType = 'use_by' | 'best_before' | 'internal';
+
 /** Dati originali dell'etichetta, conservati per la ristampa. */
 export interface LabelPayload {
   prodotto: string;
@@ -803,6 +823,14 @@ export interface LabelPayload {
   unita?: string;
   ristorante?: string;
   preparatoIl?: string;
+  /** Tipo di data per la dicitura di scadenza (default: use_by). */
+  dateType?: LabelDateType;
+  /** Condizioni di conservazione dichiarate (Reg. UE 1169/2011 art. 9(1)(g)). */
+  conservazione?: string;
+  /** Allergeni a presenza INTENZIONALE, derivati dagli ingredienti (Reg. UE 1169/2011 All. II). */
+  allergeni?: string[];
+  /** Allergeni a possibile CONTAMINAZIONE CROCIATA (concetto distinto). */
+  contaminazioneCrociata?: string[];
 }
 
 /** Lavoro di stampa registrato nello storico. */

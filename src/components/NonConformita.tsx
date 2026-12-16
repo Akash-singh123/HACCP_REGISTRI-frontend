@@ -89,6 +89,9 @@ function formFrom(item: Nonconformity): NonconformityInput {
     title: item.title,
     description: item.description,
     detectedOn: item.detectedOn ?? undefined,
+    affectedProduct: item.affectedProduct ?? '',
+    riskAssessment: item.riskAssessment ?? '',
+    productDecision: item.productDecision ?? '',
   };
 }
 
@@ -127,7 +130,7 @@ export default function NonConformita() {
     return items.filter((it) => {
       if (statusFilter !== 'all' && it.status !== statusFilter) return false;
       if (!q) return true;
-      return [it.title, it.description, SOURCE_LABELS[it.source], it.correctiveAction, it.verification]
+      return [it.title, it.description, SOURCE_LABELS[it.source], it.correctiveAction, it.verification, it.affectedProduct, it.riskAssessment, it.productDecision]
         .some((field) => normalize(field ?? '').includes(q));
     });
   }, [items, query, statusFilter]);
@@ -291,6 +294,43 @@ export default function NonConformita() {
                 placeholder="Descrivi il problema rilevato, quando e dove"
                 rows={2}
               />
+            </div>
+            {/* Dettagli strutturati della gestione del prodotto (audit §3, §7):
+                prodotto coinvolto, valutazione del rischio e decisione assunta. */}
+            <div className="md:col-span-3">
+              <Label className="field-label">Prodotto/lotto coinvolto</Label>
+              <Input
+                value={form.affectedProduct ?? ''}
+                onChange={(e) => set('affectedProduct', e.target.value)}
+                placeholder="es. Salsa curry – lotto SB-20251216"
+              />
+            </div>
+            <div className="md:col-span-3">
+              <Label className="field-label">Valutazione del rischio</Label>
+              <Textarea
+                value={form.riskAssessment ?? ''}
+                onChange={(e) => set('riskAssessment', e.target.value)}
+                placeholder="Valuta il rischio per il consumatore e per il processo"
+                rows={2}
+              />
+            </div>
+            <div className="md:col-span-3">
+              <Label className="field-label">Decisione sul prodotto</Label>
+              <Select
+                value={form.productDecision ?? 'none'}
+                onValueChange={(v) => set('productDecision', v === 'none' ? '' : v)}
+              >
+                <SelectTrigger>
+                  <SelectValue placeholder="Non indicata" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Non indicata</SelectItem>
+                  <SelectItem value="Mantenuto in osservazione">Mantenuto in osservazione</SelectItem>
+                  <SelectItem value="Isolato">Isolato</SelectItem>
+                  <SelectItem value="Scartato/distrutto">Scartato/distrutto</SelectItem>
+                  <SelectItem value="Restituito al fornitore">Restituito al fornitore</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
@@ -505,6 +545,24 @@ export default function NonConformita() {
                     <div className="grid gap-1.5 text-xs text-muted-foreground">
                       <span>Rilevata il {formatDate(it.detectedOn)}</span>
                       {it.description && <span>{it.description}</span>}
+                      {it.affectedProduct && (
+                        <span className="text-foreground">
+                          <span className="font-medium">Prodotto coinvolto: </span>
+                          {it.affectedProduct}
+                        </span>
+                      )}
+                      {it.riskAssessment && (
+                        <span className="text-foreground">
+                          <span className="font-medium">Valutazione del rischio: </span>
+                          {it.riskAssessment}
+                        </span>
+                      )}
+                      {it.productDecision && (
+                        <span className="text-foreground">
+                          <span className="font-medium">Decisione sul prodotto: </span>
+                          {it.productDecision}
+                        </span>
+                      )}
                       {it.correctiveAction && (
                         <span className="text-foreground">
                           <span className="font-medium">Azione correttiva: </span>

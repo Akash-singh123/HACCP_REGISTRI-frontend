@@ -298,6 +298,8 @@ describe('semiProductsStore', () => {
         quantitaResidua: p.quantitaResidua ?? null,
         unita: p.unita ?? '',
         categoria: p.categoria ?? '',
+        tipoData: p.tipoData ?? null,
+        conservazione: p.conservazione ?? '',
         ingredienti: p.ingredienti ?? [],
         note: p.note ?? '',
         stato: 'active' as const,

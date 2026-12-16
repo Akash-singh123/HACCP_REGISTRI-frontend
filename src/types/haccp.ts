@@ -141,6 +141,12 @@ export interface HaccpRecord {
     status: NonconformityStatus;
     correctiveAction: string;
     verification: string;
+    /** Prodotto/lotto coinvolto (audit §3, §7). */
+    affectedProduct?: string;
+    /** Valutazione del rischio sul prodotto/processo (Reg. CE 852/2004 art. 5). */
+    riskAssessment?: string;
+    /** Decisione sul prodotto: mantenuto, isolato, scartato/distrutto. */
+    productDecision?: string;
     /** Riferimento all'evento origine (es. id attrezzatura, voce del piano). */
     sourceRef?: string | null;
     createdBy?: string | null;
